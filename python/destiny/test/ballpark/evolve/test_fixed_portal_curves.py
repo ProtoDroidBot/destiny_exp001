@@ -95,3 +95,39 @@ class TestFixedPortalClientCurves(helpers.BallparkTestCase):
 
     def test_next_tick_after_client_skips_emergence(self):
         self.check_curves(False, False, (0.2, 1.7), skip_emergence=True)
+
+    def test_accepted_traversal_snapshot_and_retirement(self):
+        second = 10000000
+        probe.tick(self.park, second)
+        ego = add_ball_to_park(self.park, ball_id=4, is_free=False, is_massive=False)
+        self.park.ego = ego.id
+        ship = add_ball_to_park(self.park, ball_id=5, mass=13000000, radius=2,
+                                max_velocity=100, x=1001, y=50, z=308, vz=-24, agility=0.9)
+        a, b = (0., 0., 0.), (1000., 50., 300.)
+        observed = self.park.GetFixedPortalTraversal
+        self.assertTrue(self.park.ConfigureFixedPortalPair(ship.id, *a, *b, 10))
+        self.assertIsNone(observed(ship.id, 22000000))
+        probe.tick(self.park, 2*second)
+        self.assertEqual(observed(ship.id, 22000000), ('B', 'B', a, b, 10))
+        self.assertEqual(observed(ship.id, 27000000), ('B', 'A', a, b, 10))
+        self.assertIsNone(observed(ego.id, 22000000))
+        self.assertIsNone(observed(ship.id, 2*second-1))
+        self.assertIsNone(observed(ship.id, 3*second+1))
+        self.park.ClearFixedPortalPair()
+        self.assertIsNone(observed(ship.id, 22000000))
+        self.assertTrue(self.park.ConfigureFixedPortalPair(ship.id, *a, *b, 11))
+        self.assertIsNone(observed(ship.id, 22000000))
+        self.assertTrue(self.park.ConfigureFixedPortalPair(ship.id, *a, *b, 10))
+        self.assertEqual(observed(ship.id, 22000000), ('B', 'B', a, b, 10))
+        probe.tick(self.park, 3*second)
+        self.assertIsNone(observed(ship.id, 27000000))
+        self.assertIsNone(observed(ship.id, 32000000))
+
+    def test_rejected_clearance_has_no_accepted_sample(self):
+        probe.tick(self.park, 10000000)
+        ship = add_ball_to_park(self.park, ball_id=5, mass=13000000, radius=2,
+                                max_velocity=100, x=8.5, z=8, vz=-24, agility=0.9)
+        self.assertTrue(self.park.ConfigureFixedPortalPair(ship.id, 0, 0, 0, 1000, 50, 300, 10))
+        probe.tick(self.park, 20000000)
+        self.assertIsNone(self.park.GetFixedPortalTraversal(ship.id, 22000000))
+        self.assertIsNone(self.park.GetFixedPortalTraversal(ship.id, 27000000))

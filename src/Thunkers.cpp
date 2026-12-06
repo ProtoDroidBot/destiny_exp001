@@ -829,6 +829,32 @@ PyObject* Ballpark::PyGetFixedPortalPair( PyObject* args )
 		pair.a.x, pair.a.y, pair.a.z, pair.b.x, pair.b.y, pair.b.z, pair.radius );
 }
 
+PyObject* Ballpark::PyGetFixedPortalTraversal( PyObject* args )
+{
+	long long id, time;
+	if( !PyArg_ParseTuple( args, "LL:GetFixedPortalTraversal", &id, &time ) )
+		return nullptr;
+	const auto& step = mPortalStep;
+	if( !mFixedPortalEnabled || !step.active || id != step.ship || id != mFixedPortalShip || time < 0 )
+		Py_RETURN_NONE;
+	const auto& pair = step.pair;
+	auto same = []( fixed_portal::Vec3 a, fixed_portal::Vec3 b ) {
+		return a.x == b.x && a.y == b.y && a.z == b.z;
+	};
+	if( pair.radius != mFixedPortals.radius || !same( pair.a, mFixedPortals.a ) || !same( pair.b, mFixedPortals.b ) )
+		Py_RETURN_NONE;
+	Ball* ball = mBalls[id];
+	if( !ball || ball->ClassType() != ClientBall::ClassType_() || ball->mOldTime >= ball->mNewTime )
+		Py_RETURN_NONE;
+	auto shifted = static_cast<ClientBall*>( ball )->GetShiftedTime( time );
+	if( shifted < ball->mOldTime || shifted > ball->mNewTime )
+		Py_RETURN_NONE;
+	const bool after = TimeAsDouble( shifted - ball->mOldTime ) >= step.crossing;
+	const char* ends[] = { "A", "B" };
+	return Py_BuildValue( "(ss(ddd)(ddd)d)", ends[step.entrance], ends[step.entrance ^ int(after)],
+		pair.a.x, pair.a.y, pair.a.z, pair.b.x, pair.b.y, pair.b.z, pair.radius );
+}
+
 PyObject* Ballpark::PySetMaxAngularSpeed( PyObject* args )
 {
 	ID srcId;

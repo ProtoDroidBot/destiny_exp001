@@ -451,6 +451,15 @@ const Be::ClassInfo* Ballpark::ExposeToBlue()
 		)
 		MAP_METHOD_AS_METHOD
 		(
+			"GetFixedPortalTraversal",
+			PyGetFixedPortalTraversal,
+			"GetFixedPortalTraversal(shipID, clientSampleTime) returns (entrance, side, A, B, radius) "
+			"for an accepted passage in the retained client interpolation tick, or None. "
+			"Sample time is the Blue simulation timestamp supplied to the ship's curves. "
+			"Entrance and current side are 'A' or 'B'. Centers are absolute world positions."
+		)
+		MAP_METHOD_AS_METHOD
+		(
 			"SetMaxAngularSpeed",
 			PySetMaxAngularSpeed,
 			"Set the maxAngularVelocity attribute of a ball"
