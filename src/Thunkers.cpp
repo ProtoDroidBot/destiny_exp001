@@ -797,6 +797,26 @@ PyObject* Ballpark::PySetBallVelocity(
 	return Py_None;
 }
 
+PyObject* Ballpark::PyConfigureFixedPortalPair( PyObject* args )
+{
+	ID shipID;
+	double ax, ay, az, bx, by, bz, radius;
+	if( !PyArg_ParseTuple( args, "Lddddddd:ConfigureFixedPortalPair",
+		&shipID, &ax, &ay, &az, &bx, &by, &bz, &radius ) )
+		return nullptr;
+
+	return PyBool_FromLong( ConfigureFixedPortalPair( shipID, Vector3d( ax, ay, az ), Vector3d( bx, by, bz ), radius ) );
+}
+
+PyObject* Ballpark::PyClearFixedPortalPair( PyObject* args )
+{
+	if( !PyArg_ParseTuple( args, ":ClearFixedPortalPair" ) )
+		return nullptr;
+
+	ClearFixedPortalPair();
+	Py_RETURN_NONE;
+}
+
 PyObject* Ballpark::PySetMaxAngularSpeed( PyObject* args )
 {
 	ID srcId;

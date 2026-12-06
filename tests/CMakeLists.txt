@@ -1,6 +1,22 @@
 # Copyright © 2023 CCP ehf.
 
+add_subdirectory(portal)
+
+# Only the tests use this bridge to the native clock and Trinity curve interfaces.
+# Place it beside the test host's Destiny module on the existing Python path.
+add_library(destiny_portal_probe MODULE PortalCurveProbe.cpp)
+target_link_libraries(destiny_portal_probe PRIVATE Blue CcpCore CcpMath)
+set_target_properties(destiny_portal_probe PROPERTIES
+    PREFIX "" OUTPUT_NAME "_destiny_portal_probe"
+    LIBRARY_OUTPUT_DIRECTORY "$<TARGET_FILE_DIR:destiny>"
+    RUNTIME_OUTPUT_DIRECTORY "$<TARGET_FILE_DIR:destiny>"
+    FOLDER "Tests")
+if(WIN32)
+    set_target_properties(destiny_portal_probe PROPERTIES SUFFIX ".pyd")
+endif()
+
 ccp_add_executable(DestinyTest)
+add_dependencies(DestinyTest destiny_portal_probe fixed_portal_tests)
 find_package(GTest REQUIRED)
 find_package(Tracy REQUIRED NO_CMAKE_PATH)
 set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)

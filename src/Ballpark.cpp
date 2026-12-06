@@ -358,8 +358,8 @@ void Ballpark::CalculateIterativeCollisionResponses()
 		{
 			ball = ballIt->second;
 
-			//Ignore dead balls
-			if (ball->isMoribund)
+			// A portal crossing already checked both continuous pieces of this tick.
+			if (ball->isMoribund || IsPortalStep(ball))
 				continue;
 
 			if (ball->mInDeadBubble)
@@ -449,6 +449,7 @@ void Ballpark::Evolve(Be::Time timestamp)
 
     // Now that we have accumulated accelerations due to intrisic ball behavior
     // Calculate the possible collision responses
+	PrepareFixedPortalStep();
 	if( g_useIterativeCollision )
 	{
 		CalculateIterativeCollisionResponses();
@@ -464,7 +465,7 @@ void Ballpark::Evolve(Be::Time timestamp)
         if(ball->mInDeadBubble)
             continue;
 
-		if( !g_useIterativeCollision && ball->isMassive )
+		if( !g_useIterativeCollision && ball->isMassive && !IsPortalStep(ball) )
 		{
 			// Get the gradient term, with contribution from nearby objects
 			ball->mLastCollision = -1.0;
@@ -505,7 +506,7 @@ void Ballpark::Evolve(Be::Time timestamp)
 			Quaternion rotation = ball->mNewRot;
 			Vector3 angVel = ball->mNewAngVel;
 
-			if(g_useIterativeCollision)
+			if(g_useIterativeCollision || IsPortalStep(ball))
 			{
 				CalculateBallRotationVelocity( ball, 1.0, rotation, angVel );
 			}
@@ -595,11 +596,13 @@ void Ballpark::Evolve(Be::Time timestamp)
 		}
 		else
         {
+            if (IsPortalStep(ball))
+                ball->mNewYaw += _PI_;
             ball->CalculateYawPitchRoll();
         }
 
         Vector3d delta = ball->mNewPos - ball->mOldPos;
-        if(delta.LengthSq() < 0.1)
+        if(delta.LengthSq() < 0.1 && !IsPortalStep(ball))
         {
                 continue; // No need to re-insert balls that haven't moved
         }
@@ -2672,7 +2675,7 @@ void Ballpark::RemoveImpactFromFree(double time, ID collider, Ball* ball)
 	}
 }
 
-inline bool Ballpark::CollisionBallNeighborIgnore(Ball* b, Ball* neighbor)
+bool Ballpark::CollisionBallNeighborIgnore(Ball* b, Ball* neighbor)
 {
 	// Capture the logic for ignoring collisions.  We loop twice to have fixed balls come before free balls.
 	return (b->mMode == DSTBALL_MISSILE && (neighbor->mId == b->mOwnerId || (neighbor->mMode == DSTBALL_MINIBALL && neighbor->mOwnerId == b->mOwnerId))) // I am a missile, and the other guy is my daddy
@@ -2687,6 +2690,11 @@ void Ballpark::CalculateBallRotationVelocity( Ball* ball, double timeStepFractio
 	if( !ball )
 	{
 		CCP_LOGERR_CH( s_chPark, "Null pointer for ball in CalculateBallRotationVelocity" );
+		return;
+	}
+	if (IsPortalStep(ball))
+	{
+		SampleFixedPortalRotation(timeStepFraction, rotation, omega);
 		return;
 	}
 
@@ -2717,6 +2725,11 @@ void Ballpark::CalculateBallPositionVelocity(Ball* ball, double timeStepFraction
 	if (!ball)
 	{
 		CCP_LOGERR_CH(s_chPark, "Null pointer for ball in CalculateBallPositionVelocity");
+		return;
+	}
+	if (IsPortalStep(ball))
+	{
+		SampleFixedPortalMotion(timeStepFraction, position, velocity);
 		return;
 	}
 
@@ -4747,6 +4760,8 @@ void Ballpark::SetBallPosition(
     if(!ball)
         return;
 
+    if (IsPortalStep(ball))
+        RetireFixedPortalStep();
     ball->mNewPos.x = x;
     ball->mNewPos.y = y;
     ball->mNewPos.z = z;
@@ -4779,6 +4794,8 @@ void Ballpark::SetBallVelocity(
     if(!ball)
         return;
 
+    if (IsPortalStep(ball))
+        RetireFixedPortalStep();
     ball->mNewVel.x = vx;
     ball->mNewVel.y = vy;
     ball->mNewVel.z = vz;
@@ -4806,6 +4823,8 @@ void Ballpark::SetBallAngularVelocity( const ID& srcId, double wx, double wy, do
 	if( !ball )
 		return;
 
+	if (IsPortalStep(ball))
+		RetireFixedPortalStep();
 	ball->mNewAngVel.x = float( wx );
 	ball->mNewAngVel.y = float( wy );
 	ball->mNewAngVel.z = float( wz );
@@ -4830,6 +4849,8 @@ void Ballpark::SetBallRotation( const ID& srcId, double rx, double ry, double rz
 	const auto length = Length( rotation );
 	if( length > 1e-20 )
 	{
+		if (IsPortalStep(ball))
+			RetireFixedPortalStep();
 		rotation /= length;
 		ball->mNewRot = rotation;
 
@@ -5480,6 +5501,10 @@ void Ballpark::RemoveBall(
         return;
     }
 
+    if (mFixedPortalShip == srcId)
+        ClearFixedPortalPair();
+    if (IsPortalStep(ball))
+        RetireFixedPortalStep();
     // Stop whatever it was doing
     Stop(ball);
     // Stop any followers as well
@@ -5896,6 +5921,8 @@ void Ballpark::ClearBubbles()
 void Ballpark::ClearAll(
     )
 {
+    ClearFixedPortalPair();
+    RetireFixedPortalStep();
     BallIterator it(&mBalls);
     MapOfBoxes::iterator jt;
     Ball *b;

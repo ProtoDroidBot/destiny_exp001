@@ -26,6 +26,12 @@ After configuration is complete, run the following:
 
 `cmake --build [BUILD_DIRECTORY]`
 
+## Fixed portal experiment
+
+This workspace branch adds an opt-in link between two circular apertures in one ballpark. Use `park.ConfigureFixedPortalPair(ship.id, ax, ay, az, bx, by, bz, radius)` in the Destiny Python host. Both openings face +Z. A single free, massive spherical ship can traverse in STOP or GOTO mode. Call `park.ClearFixedPortalPair()` to disable it. See the [ballpark examples and assertions](python/destiny/test/ballpark/evolve/test_fixed_portal.py) and [native implementation](src/BallparkPortal.cpp).
+
+The [standalone geometry tests](tests/portal) require CMake and a C++17 compiler. The Destiny test build also exercises both native collision settings through the Blue Python module. No renderer or cross-world transfer is included.
+
 ## 📄 License and Legal Notices
 
 © 2026 CCP Games

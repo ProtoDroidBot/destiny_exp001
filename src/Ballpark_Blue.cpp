@@ -430,6 +430,20 @@ const Be::ClassInfo* Ballpark::ExposeToBlue()
 		)
 		MAP_METHOD_AS_METHOD
 		(
+			"ConfigureFixedPortalPair",
+			PyConfigureFixedPortalPair,
+			"Configure two fixed circular openings for one ship. "
+			"Arguments are ship ID, ax, ay, az, bx, by, bz, and radius. "
+			"Both openings face +Z. Returns True on success."
+		)
+		MAP_METHOD_AS_METHOD
+		(
+			"ClearFixedPortalPair",
+			PyClearFixedPortalPair,
+			"Remove the configured portal pair from this ballpark."
+		)
+		MAP_METHOD_AS_METHOD
+		(
 			"SetMaxAngularSpeed",
 			PySetMaxAngularSpeed,
 			"Set the maxAngularVelocity attribute of a ball"

@@ -6,6 +6,7 @@
 #include "Partition.h"
 #include "Settings.h"
 #include "Box.h"
+#include <algorithm>
 
 #define ABS(X) ((X)<0.0?-(X):(X))
 #define MIN(X,Y) ((X)<(Y)?(X):(Y))
@@ -902,6 +903,38 @@ void ClientBall::InforceContinuity()
     }
 }
 
+void ClientBall::RetireFixedPortalStep()
+{
+	if (!mPark || !mPark->IsPortalStep(this))
+		return;
+	const auto& step = mPark->mPortalStep;
+	if (!mSampledPortalPosition || TimeAsDouble(mPosUpdateTime - mOldTime) < step.crossing)
+	{
+		// No rendered sample reached the exit. Start the next ordinary delta
+		// there, otherwise it would include the distance between openings.
+		mPark->SampleFixedPortalMotion(step.duration, mLastPos, mLastVel);
+		mPosUpdateTime = mNewTime;
+		mDeltaPos = Vector3d(0, 0, 0);
+		mCenterDist = -1.0;
+	}
+	if (!mSampledPortalRotation || TimeAsDouble(mRotUpdateTime - mOldTime) < step.crossing)
+	{
+		if (g_useDynamicalOrientation)
+		{
+			mPark->SampleFixedPortalRotation(1.0, mLastRot, mLastAngVel);
+			mLastSpeed = 0.5 * mLastRot * Quaternion(mLastAngVel.x, mLastAngVel.y, mLastAngVel.z, 0.f);
+		}
+		else
+		{
+			// The old smoothed pose is still in the entrance frame.
+			mLastYaw += _PI_;
+			mLastRot *= Quaternion(0.f, 1.f, 0.f, 0.f);
+		}
+		mRotUpdateTime = mNewTime;
+	}
+	mSampledPortalPosition = mSampledPortalRotation = false;
+}
+
 void Ball::SetMode(DSTBALLMODE mode)
 {
     if(mode != mMode)
@@ -984,14 +1017,16 @@ Quaternion* ClientBall::GetValueAt(
 
     // This is the time reference we use in interpolations
     Be::Time shiftedTime = GetShiftedTime(time);
+	const bool portal = mPark->IsPortalStep(this);
+	const bool firstPortalRotation = portal && !mSampledPortalRotation;
 
-    if(mRotUpdateTime == shiftedTime)
+    if(mRotUpdateTime == shiftedTime && !firstPortalRotation)
     {
         // I have already calculated this, use the cached value
         *in = mLastRot;
         return in;
     }
-    if(shiftedTime < mRotUpdateTime)
+    if(shiftedTime < mRotUpdateTime && !firstPortalRotation)
     {
         // Time is running backwards it seems
         CCP_LOGWARN_CH( s_ch,"Time running backwards in Ball:%I64d",  mId);
@@ -1016,19 +1051,25 @@ Quaternion* ClientBall::GetValueAt(
     {
         InforceContinuity();
         // This is the time elapsed since I was last interpolated
+		const Be::Time previousRotationTime = mRotUpdateTime;
         if(mRotUpdateTime==0)
             mRotUpdateTime = shiftedTime;
 
         Be::Time deltaTime = shiftedTime-mRotUpdateTime;
 
         double timeStepFraction = static_cast<double>( shiftedTime - mOldTime ) / static_cast<double>( mNewTime - mOldTime );
+		const double portalSeconds = portal ? TimeAsDouble(shiftedTime - mOldTime) : 0.0;
+		if (portal)
+			timeStepFraction = std::clamp(portalSeconds / mPark->mPortalStep.duration, 0.0, 1.0);
 
 		if( g_useDynamicalOrientation )
 		{
 			mLastAngVel = mOldAngVel;
 			mLastRot = mOldRot;
 
-			if( g_useIterativeCollision )
+			if (portal)
+				mPark->SampleFixedPortalRotation(timeStepFraction, mLastRot, mLastAngVel);
+			else if( g_useIterativeCollision )
 			{
 				mPark->CalculateBallRotationVelocity( this, timeStepFraction, mLastRot, mLastAngVel );
 			}
@@ -1046,6 +1087,16 @@ Quaternion* ClientBall::GetValueAt(
 			double aYaw   = mOldYaw   + timeStepFraction*mYawDelta;
 			double aPitch = mOldPitch + timeStepFraction*(mNewPitch - mOldPitch);
 			double aRoll  = mOldRoll  + timeStepFraction*(mNewRoll  - mOldRoll);
+			if (portal)
+			{
+				// Evolve transported the legacy yaw before calculating the new
+				// tick endpoints. Their interpolant is in exit coordinates.
+				if (portalSeconds < mPark->mPortalStep.crossing)
+					aYaw -= _PI_;
+				else if (firstPortalRotation ||
+				         TimeAsDouble(previousRotationTime - mOldTime) < mPark->mPortalStep.crossing)
+					mLastYaw += _PI_;
+			}
 
 			double friction;
 
@@ -1059,6 +1110,7 @@ Quaternion* ClientBall::GetValueAt(
 			}
 
 			double dT = TimeAsDouble(deltaTime);
+			if (portal && dT < 0.0) dT = 0.0;
 
 			Modulo2pi(mLastYaw,aYaw);
 			Modulo2pi(mLastPitch,aPitch);
@@ -1071,13 +1123,13 @@ Quaternion* ClientBall::GetValueAt(
 			mLastPitch = (mLastPitch + 1.3*friction*dT*aPitch)/(1.0 + 1.3*friction*dT);
 			mLastRoll = (mLastRoll + friction*dT*aRoll)*tmp;
 
-			tmp = 1.0/dT;
+			tmp = portal && dT == 0.0 ? 0.0 : 1.0/dT;
 			mYawSpeed = (mLastYaw-mYawSpeed)*tmp;
 			mPitchSpeed = (mLastPitch-mPitchSpeed)*tmp;
 
 			mLastRot = RotationQuaternion( float(mLastYaw), float(mLastPitch), float(mLastRoll) );
 
-			if( mProcessingImpact )
+			if( mProcessingImpact && (!portal || dT > 0.0) )
 			{
 				ProcessImpact((float)dT);
 			}
@@ -1085,6 +1137,7 @@ Quaternion* ClientBall::GetValueAt(
 
         *in = mLastRot;
         mRotUpdateTime = shiftedTime;
+		if (portal) mSampledPortalRotation = true;
     }
 
     return in;
@@ -1219,8 +1272,10 @@ void ClientBall::GetDelta(Vector3 *in, Be::Time time)
     
     // Shift time down one tick
     Be::Time shiftedTime  = GetShiftedTime(time);
+	const bool portal = mPark->IsPortalStep(this);
+	const bool firstPortalPosition = portal && !mSampledPortalPosition;
 
-    if(mPosUpdateTime==shiftedTime)
+    if(mPosUpdateTime==shiftedTime && !firstPortalPosition)
     {
         // This function has already been called for this time value
         // Return a cached value
@@ -1228,7 +1283,7 @@ void ClientBall::GetDelta(Vector3 *in, Be::Time time)
         return out;
     }
 
-    if(shiftedTime < mPosUpdateTime)
+    if(shiftedTime < mPosUpdateTime && !firstPortalPosition)
     {
         // Removing this warning. After speaking to Einar we decided to temporarily remove this warning until
         // someone cleans up this part of Destiny: both ::GetValueAt() with time as a double are basically not
@@ -1261,11 +1316,15 @@ void ClientBall::GetDelta(Vector3 *in, Be::Time time)
     // timeStepFraction tells us how far we are in the interpolation segment. Should usually be between 0 and 1.
     double timeStepFraction = TimeAsDouble(shiftedTime-mOldTime);
     
+	const bool firstPosition = mPosUpdateTime == 0;
+	const bool crossedSinceSample = portal && timeStepFraction >= mPark->mPortalStep.crossing &&
+		(firstPortalPosition || TimeAsDouble(mPosUpdateTime - mOldTime) < mPark->mPortalStep.crossing);
     if(mPosUpdateTime==0)
         mPosUpdateTime = shiftedTime;
 
     Be::Time deltaTime = shiftedTime-mPosUpdateTime;
     double dt = TimeAsDouble(deltaTime);
+	if (portal && dt < 0.0) dt = 0.0;
 
     // Remember the delta between current position and the new one
     mDeltaPos = mLastPos;
@@ -1273,7 +1332,11 @@ void ClientBall::GetDelta(Vector3 *in, Be::Time time)
     mElapsed += dt;
 
     // Calculate the new position
-    if( IsWarping() )
+    if (portal)
+    {
+        mPark->SampleFixedPortalMotion(timeStepFraction, mLastPos, mLastVel);
+    }
+    else if( IsWarping() )
     {
         double t = ((mPark->mCurrentTime - mEffectStamp) - 1 + timeStepFraction)*mPark->dt;
         mPark->WarpDistance(
@@ -1292,10 +1355,21 @@ void ClientBall::GetDelta(Vector3 *in, Be::Time time)
     }
 
     // Calculate the delta with last position and keep it
+	if (crossedSinceSample)
+	{
+		// Express the previous sample in the exit frame before subtraction.
+		// This reports physical motion without a fictitious inter-portal jump.
+		const auto& step = mPark->mPortalStep;
+		const auto prev = fixed_portal::MapPoint(step.pair, step.entrance,
+			{mDeltaPos.x, mDeltaPos.y, mDeltaPos.z});
+		mDeltaPos = firstPosition ? mLastPos : Vector3d(prev.x, prev.y, prev.z);
+		shouldUpdateDist = true;
+	}
     mDeltaPos = mLastPos - mDeltaPos;
 
     // Mark this update
     mPosUpdateTime = shiftedTime;
+	if (portal) mSampledPortalPosition = true;
 
     if(shouldUpdateDist && mId != mPark->mEgo)
     {
@@ -1481,7 +1555,23 @@ Vector3* ClientBall::GetValueDoubleDotAt(
         return in;
     }
 
-    *in = ((mNewVel-mOldVel)/(mPark->dt)).AsVector3();
+	if (mPark->IsPortalStep(this) && mOldTime != mNewTime)
+	{
+		const auto& step = mPark->mPortalStep;
+		const double seconds = std::clamp(TimeAsDouble(GetShiftedTime(time)-mOldTime), 0.0, step.duration);
+		if (seconds >= step.solid)
+			*in = Vector3(0.f, 0.f, 0.f);
+		else
+		{
+			Vector3d position, velocity;
+			mPark->SampleFixedPortalMotion(seconds, position, velocity);
+			Vector3d force = step.acceleration;
+			if (seconds >= step.crossing) { force.x = -force.x; force.z = -force.z; }
+			*in = (force - velocity*(step.friction/step.mass)).AsVector3();
+		}
+	}
+	else
+	    *in = ((mNewVel-mOldVel)/(mPark->dt)).AsVector3();
 
     return in;
 }

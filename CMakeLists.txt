@@ -29,6 +29,8 @@ set(_SOURCES
     src/Ball.h
     src/Ball_Blue.cpp
     src/Ballpark.cpp
+    src/BallparkPortal.cpp
+    src/FixedPortal.h
     src/Ballpark.h
     src/Ballpark_Blue.cpp
     src/Box.cpp

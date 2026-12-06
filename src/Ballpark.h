@@ -26,6 +26,7 @@ TYPEDEF_BLUECLASS(ClientBall);
 #include "Capsule.h"
 #include "CollisionBallProperties.h"
 #include "CollisionStructures.h"
+#include "FixedPortal.h"
 #include "OrientedBox.h"
 
 const double AU = .1495978707e12;
@@ -145,6 +146,29 @@ private://MEMBERS
 	DictOfFreeBalls mFreeBalls;
 	DictOfBalls mProximityBalls;
 
+	// Local experiment. One designated free ship, fixed geometry, no network state.
+	bool mFixedPortalEnabled = false;
+	ID mFixedPortalShip = 0;
+	fixed_portal::Pair mFixedPortals{};
+	struct PortalStep
+	{
+		bool active = false;
+		ID ship = 0;
+		fixed_portal::Pair pair{};
+		double duration = 0, crossing = 0, solid = 0;
+		int entrance = 0;
+		Vector3d start, velocity, acceleration, exit, exitVelocity;
+		double mass = 0, friction = 0, timeFactor = 0;
+		Quaternion rotation;
+		Vector3 omega, torque;
+		float roll = 0, tau = 0;
+	} mPortalStep;
+	void PrepareFixedPortalStep();
+	void RetireFixedPortalStep();
+	void SampleFixedPortalMotion(double seconds, Vector3d& p, Vector3d& v);
+	void SampleFixedPortalRotation(double fraction, Quaternion& q, Vector3& angularVelocity);
+	bool IsPortalStep(const Ball* ball) const;
+
 	std::vector<VectorOfVectors> mFormations;
 
 	long mBubbleId;
@@ -175,6 +199,9 @@ public://FUNCTIONS
 
 	Ballpark(IRoot* lockobj = NULL);
 	~Ballpark();
+
+	bool ConfigureFixedPortalPair(ID ship, const Vector3d& a, const Vector3d& b, double radius);
+	void ClearFixedPortalPair();
 
 
 	/////////////////////////////////////////////////////////////////////////////////////
@@ -1051,7 +1078,7 @@ private:
 	// Return Value:
 	//     True if no collision should happen
 	// -------------------------------------------------------------
-	static inline bool CollisionBallNeighborIgnore(Ball* ball, Ball* neighbor);
+	static bool CollisionBallNeighborIgnore(Ball* ball, Ball* neighbor);
 
 	// -------------------------------------------------------------
 	// Description:
@@ -1167,6 +1194,8 @@ public:
 	PyObject* PySetMaxSpeed ( PyObject* args );
 	PyObject* PySetBallPosition ( PyObject* args );
 	PyObject* PySetBallVelocity ( PyObject* args );
+	PyObject* PyConfigureFixedPortalPair( PyObject* args );
+	PyObject* PyClearFixedPortalPair( PyObject* args );
 	PyObject* PySetMaxAngularSpeed( PyObject* args );
 	PyObject* PySetBallAngularVelocity( PyObject* args );
 	PyObject* PySetBallRotation( PyObject* args );

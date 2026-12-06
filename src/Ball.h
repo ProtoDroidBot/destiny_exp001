@@ -423,6 +423,9 @@ public:
 
 	Be::Time mPosUpdateTime; // last time pos was interpolated
 	Be::Time mRotUpdateTime; // last time rot was interpolated
+	// A timestamp can be queried both before and after a tick commits.
+	bool mSampledPortalPosition = false;
+	bool mSampledPortalRotation = false;
 
 	// Used in interpolations
 	Quaternion mLastRot;
@@ -494,6 +497,8 @@ public:
 	// post: Interpolation points are continuous
 	//////////////////////////////////////////////////////////////////////////////
 	void InforceContinuity();
+	// Finish a one-tick portal record when rendering skipped the crossing.
+	void RetireFixedPortalStep();
 
 	void DispatchPartition();
 
