@@ -87,7 +87,7 @@ class Authority(unittest.TestCase):
 
     def test_dispatch_gates_physics_and_restores_driver(self):
         p = self.park
-        self.assertTrue({"SetFixedPortalPair", "ApplyFixedPortalCrossing", "RemoveFixedPortalPair",
+        self.assertTrue({"SetFixedPortalPair", "SetSphericalPortalPair", "ApplyFixedPortalCrossing", "RemoveFixedPortalPair",
                          "RemoveBalls"} <= p.localActions)
         self.assertFalse(p.SetFixedPortalPair(24, *PAIR[1:]))
         self.assertTrue(p.SetFixedPortalPair(*PAIR))
@@ -108,6 +108,66 @@ class Authority(unittest.TestCase):
         self.assertIsNone(p.GetFixedPortalPair())
         self.assertEqual((self.driver.antiAliasingQuality, self.driver.enableUpscaling), (3, True))
         self.driver.ClearFixedPortalPair.assert_called_once()
+
+    def test_sphere_binding_and_ball_lifetime_are_shape_aware(self):
+        p = self.park
+        # Touching and intersecting shells on different Z planes.
+        for z in (19., 20.):
+            self.assertFalse(p.SetSphericalPortalPair(23, 4, 0., 0., 0., 0., 0., z, 10.))
+        self.assertFalse(p.SetSphericalPortalPair(24, *PAIR[1:]))
+        self.assertTrue(p.SetSphericalPortalPair(*PAIR))
+        self.assertTrue(p.SetSphericalPortalPair(*PAIR))
+        self.driver.ConfigureSphericalPortalPair.assert_called_once_with(*PAIR[2:])
+        self.driver.ConfigureFixedPortalPair.assert_not_called()
+        self.assertEqual(p.GetSphericalPortalPair(), (23, PAIR[2:5], PAIR[5:8], 10.))
+        self.assertIsNone(p.GetFixedPortalPair())
+        self.assertFalse(p.SetFixedPortalPair(*PAIR))
+        self.assertFalse(p.ConfigureFixedPortalPair(23, *PAIR[2:]))
+        self.assertTrue(p.SetFixedPortalPair(23, 5, *PAIR[2:]))
+        self.assertIsNone(p.GetSphericalPortalPair())
+        self.driver.ConfigureFixedPortalPair.assert_called_once_with(*PAIR[2:])
+        self.assertFalse(p.SetSphericalPortalPair(*PAIR))
+        self.assertTrue(p.SetSphericalPortalPair(23, 6, *PAIR[2:]))
+        p.RemoveBall(23)
+        self.assertIsNone(p.GetSphericalPortalPair())
+        self.assertEqual((self.driver.antiAliasingQuality, self.driver.enableUpscaling), (3, True))
+        self.driver.ClearFixedPortalPair.assert_called_once()
+
+    def test_sphere_applies_explicit_motion_only_and_tracks_the_correct_side(self):
+        p = self.park
+        self.ship.mode = 0
+        self.assertTrue(p.SetSphericalPortalPair(*PAIR))
+        p.DoPreTick(19)
+        p.DoPostTick(20)
+        self.native.trace.assert_not_called()
+        # Entry along X gives an identity rotation, unlike a disk.
+        hit = (23, 4, 1, 1, .3, (-12., 0., 0.), (-15., 0., 0.),
+               (0., 0., 0., 1.), (0., 0., 0.), (-55., 0., 0.))
+        for index in (7, 8):
+            self.assertFalse(p.ApplyFixedPortalCrossing(*hit[:index], None, *hit[index+1:]))
+        self.assertEqual(p.effects, [])
+        self.assertTrue(p.ApplyFixedPortalCrossing(*hit))
+        self.assertFalse(p.ApplyFixedPortalCrossing(*hit))
+        self.assertEqual([values for _, _, values in p.effects], list(hit[5:]))
+        self.assertIsNone(p.GetFixedPortalTraversal(23, p.time))
+        self.assertEqual(p.GetSphericalPortalTraversal(23, p.time)[:2], ("B", "A"))
+        self.assertEqual(p.GetSphericalPortalTraversal(23, p.time - 9000000)[:2], ("B", "B"))
+        self.assertTrue(p.RemoveFixedPortalPair(23, 4))
+        self.assertIsNone(p.GetSphericalPortalPair())
+
+    def test_sphere_render_rejection_restores_settings_and_never_shows_a_disk(self):
+        self.driver.ConfigureSphericalPortalPair.return_value = False
+        with self.assertLogs("evejs.portals", level="WARNING"):
+            self.assertTrue(self.park.SetSphericalPortalPair(*PAIR))
+        self.assertEqual((self.driver.antiAliasingQuality, self.driver.enableUpscaling), (3, True))
+        self.driver.ConfigureFixedPortalPair.assert_not_called()
+        self.driver.ConfigureSphericalPortalPair.return_value = True
+        self.park.DoPreTick(20)
+        self.assertEqual(self.driver.ConfigureSphericalPortalPair.call_count, 2)
+        self.assertEqual((self.driver.antiAliasingQuality, self.driver.enableUpscaling), (0, False))
+        self.park.SetState(None)
+        self.assertIsNone(self.park.GetSphericalPortalPair())
+        self.assertEqual((self.driver.antiAliasingQuality, self.driver.enableUpscaling), (3, True))
 
     @unittest.skipUnless(sys.version_info[:2] == (3, 12) and STOCK_ARCHIVE.is_file(),
                          "Optional offline comparison requires CPython 3.12 and the 3767371 retail archive")
@@ -133,6 +193,10 @@ class Authority(unittest.TestCase):
         self.assertEqual(self.ship.z, 65.)
         flush(p, [(20, ("RemoveFixedPortalPair", (23, 4)))])
         self.assertIsNone(p.GetFixedPortalPair())
+        flush(p, [(20, ("SetSphericalPortalPair", (23, 5, *PAIR[2:]))),
+                  (20, ("ApplyFixedPortalCrossing", (23, 5, *HIT[2:])))])
+        self.assertIsNotNone(p.GetSphericalPortalPair())
+        self.assertEqual(p.GetSphericalPortalTraversal(23, p.time)[:2], ("A", "B"))
         log.error.assert_not_called()
 
     def test_sequence_revision_and_ship_lifetime(self):
@@ -200,7 +264,7 @@ class Authority(unittest.TestCase):
         remote = p.remoteBallpark = mock.Mock()
         remote.CmdEnableFixedPortals.return_value = False
         self.assertEqual(p.InitializeRemoteBallpark(), "bound")
-        remote.CmdEnableFixedPortals.assert_called_once_with(1)
+        self.assertEqual(remote.CmdEnableFixedPortals.call_args_list, [mock.call(2), mock.call(1)])
         remote.CmdTestFixedPortal.assert_not_called()
         remote.CmdEnableFixedPortals.return_value = True
         p.SetState(None)
@@ -217,11 +281,29 @@ class Authority(unittest.TestCase):
         p.SetState(None)
         self.assertEqual(remote.CmdTestFixedPortal.call_count, 2)
 
+    def test_version_fallback_uses_only_the_original_binding(self):
+        p = self.park
+        remote = p.remoteBallpark = mock.Mock()
+        remote.CmdEnableFixedPortals.side_effect = [False, True]
+        self.flags.append("/evejsportaltest")
+        p.SetState(None)
+        self.assertEqual(remote.CmdEnableFixedPortals.call_args_list, [mock.call(2), mock.call(1)])
+        remote.CmdTestFixedPortal.assert_called_once_with()
+
+        def disconnect(version):
+            p.remoteBallpark = None
+            return False
+
+        remote.CmdEnableFixedPortals.reset_mock()
+        remote.CmdEnableFixedPortals.side_effect = disconnect
+        p.SetState(None)
+        remote.CmdEnableFixedPortals.assert_called_once_with(2)
+
     def test_no_test_flight_without_explicit_opt_in_or_after_release(self):
         p = self.park
         remote = p.remoteBallpark = mock.Mock()
         p.SetState(None)
-        remote.CmdEnableFixedPortals.assert_called_once_with(1)
+        remote.CmdEnableFixedPortals.assert_called_once_with(2)
         remote.CmdTestFixedPortal.assert_not_called()
         pending = []
         self.threads.StartTasklet = pending.append

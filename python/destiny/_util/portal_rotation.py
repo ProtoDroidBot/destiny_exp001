@@ -72,11 +72,14 @@ def _step(q, rate, dt):
 class FreeRotation:
     """A single torque-free body. L stays fixed in world space between inputs."""
 
-    def __init__(self, inertia, omega):
+    def __init__(self, inertia, omega, orientation=None):
         self.inertia = inertia
         self.inverse = _inverse(inertia)
         self.q = (0., 0., 0., 1.)
         self.momentum = matvec(inertia, omega)
+        if orientation is not None:
+            self.q = _unit(orientation)
+            self.momentum = rotate(self.q, matvec(inertia, rotate(conjugate(self.q), omega)))
 
     def omega(self, q=None):
         q = self.q if q is None else q
@@ -84,7 +87,7 @@ class FreeRotation:
         return rotate(q, matvec(self.inverse, local_l))
 
     def change_omega(self, delta):
-        """Apply the deliberate exit-only input in the separate control run."""
+        """Apply the deliberate single-body input in the separate control run."""
         change = rotate(self.q, matvec(self.inertia, rotate(conjugate(self.q), delta)))
         self.momentum = tuple(x+y for x, y in zip(self.momentum, change))
 

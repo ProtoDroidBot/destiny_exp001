@@ -1,5 +1,6 @@
 """Integration hook for probe.py. Exercise the adapter code embedded in the staged archive."""
 import hashlib
+import json
 import marshal
 import math
 import os
@@ -50,6 +51,8 @@ def run(blue, destiny, report, probe):
     report["loaded"][path.name] = str(path)
     report["portalSHA256"] = hashlib.sha256(path.read_bytes()).hexdigest()
     portal_checks.validate(blue, destiny, report, probe, module)
+    if "PORTAL_TEST_ACTIONS" in os.environ:
+        portal_checks.check_sphere_motion(Park(), json.loads(os.environ["PORTAL_TEST_ACTIONS"]), probe, report)
 
     # Evolve does not dispatch Blue's timer signals. Model the timer explicitly
     # here for deterministic parity checks and use the actual timer separately.
@@ -124,7 +127,8 @@ def run(blue, destiny, report, probe):
     driver = job.renderDriver
     scene, park = tri.EveSpaceScene(), Park()
     scene.ballpark = park
-    probe.add_ship(park)
+    probe.add_ship(park, x=0., y=0., z=0., vz=0.)
+    park.ego = 23
     job._SetScene(scene)
     require(not render_ns["_reported"], "Stage mount or driver binding failed")
     require(Path(blue.paths.GetSearchPath("res").split(";")[0]).resolve() == stage/"res", "Wrong stage mount")
@@ -156,6 +160,7 @@ def run(blue, destiny, report, probe):
         bitmap = tri.Tr2HostBitmap(rt)
         require(bitmap.isValid and bitmap.Save(str(Path.cwd() / f"{name}.png")), "No readback")
         data, width, height, stride = bitmap.GetRawData()
+        require((width, height) == (384, 256), "Unexpected portal readback size")
         return b"".join(bytes(data[i*stride:i*stride+width*4]) for i in range(height))
 
     try:
@@ -167,6 +172,7 @@ def run(blue, destiny, report, probe):
         bright = sum(min(on[i:i+3]) > 140 and min(off[i:i+3]) < 100 for i in range(0,len(on),4))
         report["linkedMarkerPixels"] = bright
         require(bright == 132, f"Expected a 132-pixel marker, got {bright}")
+        portal_checks.check_sphere_render(tri, driver, park, view, obj, read, report, require)
         require(not render_ns["_reported"] and not park_ns["_reported"], "Adapter logged exceptions")
     finally:
         jobs.recurring.remove(render)

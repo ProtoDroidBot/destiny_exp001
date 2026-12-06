@@ -40,13 +40,32 @@ traversal = park.GetFixedPortalTraversal(ship_id, park.time)
 park.ClearFixedPortalPair()
 ```
 
-The [Python integration](../../python/frontier_portal.py) samples the active ship after the usual pre-tick input dispatch. Stock Destiny integrates the tick. Before the client stores its history, the companion checks for a crossing along a cubic Hermite curve fitted to the measured endpoints and velocities. It uses the experimental inset, direction and half-turn rules, tests the rim, and sweeps the two sides separately against stationary spheres. Accepted crossings map the stock end pose, linear and angular velocity and GOTO target through public setters. The traversal query reports the estimated side for the supplied simulation time. The adapter synchronizes attached Trinity drivers and clears stale pairs on removal, full state replacement and release.
+The offline disk solver in the [Python integration](../../python/frontier_portal.py) samples the active ship after the usual pre-tick input dispatch. Stock Destiny integrates the tick. Before the client stores its history, the companion checks for a crossing along a cubic Hermite curve fitted to the measured endpoints and velocities. It uses the experimental inset, direction and half-turn rules, tests the rim, and sweeps the two sides separately against stationary spheres. Accepted crossings map the stock end pose, linear and angular velocity and GOTO target through public setters. The traversal query reports the estimated side for the supplied simulation time. The adapter synchronizes attached Trinity drivers and clears stale pairs on removal, full state replacement and release.
 
 The traversal scope is one free massive STOP or GOTO sphere. Manual flight, multiple free balls, complex collision shapes, replay synchronization and uncertain contacts keep stock motion. An obstructed exit sweep cancels the whole crossing. This differs from the original prototype's partial travel to a solid beyond the exit. The companion cannot replace the native sub-tick animation curves. It leaves Frontier's navigation, timekeeping, stream layout and state serialization in the shipped module.
 
-The local solver above is retained for isolated tests. In the staged game, the [EveJS integration](../../../3767371custom3_portals/docs/FRONTIER_PORTALS.md) negotiates version 1 on the current Park. With a server pair installed, the client skips local traversal and applies each accepted exit motion at the synchronized Destiny stamp. The pair drives the attached Trinity scene. Clearing it restores the driver settings. The offline authority tests exercise the stock Python dispatcher with test doubles. Live network timing, visual interpolation and flight remain unverified.
+## Server-owned disks and spheres
 
-Run `py -3.12 -I -B tests/frontier3767371/test_authority.py` from the Destiny checkout for the offline authority tests. The earlier native host results below cover local traversal only.
+In the staged game, the [EveJS integration](../../../3767371custom3_portals/docs/FRONTIER_PORTALS.md) requests version 2 on the current Park. If the server declines it, the client retries version 1 for disks only. The server supplies two absolute centers and a common radius in metres. A server pair disables the offline solver. Each accepted exit motion is applied at the synchronized Destiny stamp.
+
+| Shape | Server action | Trinity method | Park queries |
+| --- | --- | --- | --- |
+| Disk | `SetFixedPortalPair` | `ConfigureFixedPortalPair` | `GetFixedPortalPair()`, `GetFixedPortalTraversal(shipID, sampleTime)` |
+| Sphere | `SetSphericalPortalPair` | `ConfigureSphericalPortalPair` | `GetSphericalPortalPair()`, `GetSphericalPortalTraversal(shipID, sampleTime)` |
+
+Both pair getters return `(shipID, a, b, radius)` for the matching shape and `None` otherwise. This keeps plane-based clipping and traversal code from treating a sphere as a disk. Spherical entry depends on the contact normal, so the server must include the mapped orientation and angular velocity in `ApplyFixedPortalCrossing`. A missing transform leaves the event sequence open for a complete retransmission. The server also maps the GOTO goal when applicable. Both shapes use `RemoveFixedPortalPair` to clear the pair and restore driver settings.
+
+The offline authority tests exercise the stock Python dispatcher with test doubles. Live network timing, visual interpolation and flight require a game session.
+
+Run `py -3.12 -I -B tests/frontier3767371/test_authority.py` from the Destiny checkout for the offline authority tests. The staged check also needs Node and a built EveJS server to produce the oblique crossing fixture. Pass `--skip-server` to check just the client and its renderers.
+
+## Cross-system presentation
+
+The build includes [the controller](../../python/frontier_system_portal.py) and [the input buffer](../../python/frontier_portal_input.py). Rebuild the companion and use the [linked-scene Trinity package](../../../build/frontier-3767371/portal/README.md#rendering-another-solar-system) before applying the overlay. A verified v1 overlay can upgrade in place and still restore the original files. Configure the [server policy](../../../3767371custom3_portals/docs/FRONTIER_PORTALS.md#cross-system-server-handoff) separately.
+
+Run `py -3.12 -I -B -m unittest discover -s tests/frontier3767371 -p 'test*.py'` from the Destiny checkout. The [handoff tests](../../tests/frontier3767371/test_system_portal.py) replay the server fixture across two parks and check readiness, independent origins, the trailing eye, destination frame confirmation, timeout, reverse preparation and cleanup. The [control tests](../../tests/frontier3767371/test_portal_input.py) cover steering, thrust, STOP, coalescing and interrupted replay. They also execute the original input handlers when the 3767371 archive is available.
+
+The controller keeps temporary ship copies on detached curves when a copyable hull is available. Their rotations use the source and destination poses. Detailed hull clipping, animated fittings, the live camera under network jitter and input latency still need in-game evaluation. The stock client retains responsibility for the destination park and authoritative ship.
 
 ## Validation on December 6, 2026
 
@@ -56,3 +75,11 @@ Run `py -3.12 -I -B tests/frontier3767371/test_authority.py` from the Destiny ch
 - All nine flight commands matched stock with the hooks disabled. State restoration and replay produced identical per-tick serialized hashes. Rotation samples allow absolute rounding error of 1e-7 per component on replay.
 - Thirteen crossing and fallback cases passed on each backend, including reverse travel, GOTO, manual controls, blocked exits and stale ticks. A 50 ms Blue timer produced exactly one crossing on tick 9. The position changed from (1, 0.5, −0.696924) to (99, 0.5, 60.696924) and Z velocity reversed.
 - Both hardware renderers showed a 132-pixel destination marker when the park configured a pair. Clearing it restored the original raw frame. Compare [off](../../build/frontier3767371/validation/dx12-off.png) and [on](../../build/frontier3767371/validation/dx12-on.png).
+
+### Spherical portal validation
+
+The [fixture](../../tests/frontier3767371/sphere_actions.cjs) invokes the compiled EveJS authority, encodes and decodes the pilot messages using Frontier marshal and passes them to each hardware host. Both installed Parks applied the oblique crossing at half a tick and matched the expected position, velocity, quaternion and angular velocity. Missing and duplicate transforms left the ship unchanged.
+
+With a 384 × 256 target on both renderers, the white destination marker occupied 100 pixels at the center for all six cardinal views. Moving it 4 m shifted its image 18 pixels to the left. With the same camera, changing the sphere radius from 3 to 4 to 6 m increased marker coverage from 64 to 100 to 324 pixels. A diagonal seam, a three-face corner, near-plane approach and foreground occlusion also passed. The nebula and starfield changed 24,616 sampled interior pixels and zero exterior pixels beyond the two-pixel tolerance. Clearing the pair restored the original image.
+
+[DX11 sky](../../build/frontier3767371/validation/dx11-sphere-sky.png) · [DX12 sky](../../build/frontier3767371/validation/dx12-sphere-sky.png) · [Sky without portal](../../build/frontier3767371/validation/dx12-sphere-sky-off.png)

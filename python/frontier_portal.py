@@ -20,10 +20,11 @@ _log = logging.getLogger("evejs.portals")
 
 
 class _Pair:
-    def __init__(self, park, ship, geometry, revision=None):
+    def __init__(self, park, ship, geometry, revision=None, shape="disk"):
         self.park = park
         self.ship = ship
         self.geometry = geometry
+        self.shape = shape
         self.pending = None
         self.completed = None
         self.revision = revision
@@ -71,8 +72,14 @@ def announce(park):
         try:
             if not current():
                 return
-            accepted = bool(remote.CmdEnableFixedPortals(1))
-            diagnostic("ready", accepted=accepted, ship=ship_id, system=system)
+            # Older servers decline v2 without creating a binding. Retry only
+            # on a definite refusal, while still attached to this ballpark.
+            version = 2
+            accepted = bool(remote.CmdEnableFixedPortals(version))
+            if not accepted and current():
+                version = 1
+                accepted = bool(remote.CmdEnableFixedPortals(version))
+            diagnostic("ready", accepted=accepted, version=version, ship=ship_id, system=system)
             if not accepted or not current():
                 return
         except Exception:
@@ -157,21 +164,30 @@ def _vector(value, count=3):
     return tuple(map(float, value))
 
 
-def server_pair(park, ship_id, revision, ax, ay, az, bx, by, bz, radius):
+def server_spherical_pair(park, *args):
+    return server_pair(park, *args, shape="sphere")
+
+
+def server_pair(park, ship_id, revision, ax, ay, az, bx, by, bz, radius, *, shape="disk"):
     if (not _positive(ship_id) or not _positive(revision) or ship_id != park.ego or
-            revision < _revisions.get(id(park), 0)):
+            revision < _revisions.get(id(park), 0) or type(radius) not in (float, int)):
         return False
     geometry = (_vector((ax, ay, az)), _vector((bx, by, bz)), float(radius))
     ship = _lookup(park, ship_id)
     if ship is None or ship.isMoribund or not native.valid(*geometry):
         return False
+    # The companion's disk validator checks finite coordinates, float range
+    # and coplanar overlap. Spheres must also be disjoint at different Z.
+    if shape == "sphere" and math.dist(geometry[0], geometry[1]) <= 2 * geometry[2]:
+        return False
     if revision == _revisions.get(id(park)):
         s = _active(park)
-        return bool(s and s.ship is ship and s.geometry == geometry and s.revision == revision)
+        return bool(s and s.ship is ship and s.geometry == geometry and s.revision == revision
+                    and s.shape == shape)
     _revisions[id(park)] = revision
-    _states[id(park)] = _Pair(park, ship, geometry, revision)
+    _states[id(park)] = _Pair(park, ship, geometry, revision, shape)
     bound = _sync(park)
-    diagnostic("pair", ship=ship_id, revision=revision, geometry=geometry, bound=bound,
+    diagnostic("pair", ship=ship_id, revision=revision, shape=shape, geometry=geometry, bound=bound,
                stamp=park.currentTime, position=_position(ship))
     return True
 
@@ -201,24 +217,31 @@ def server_crossing(park, ship_id, revision, sequence, side, fraction, position,
         return False
     spin = _vector(omega) if omega is not None else None
     target = _vector(goal) if goal is not None else None
+    # The sphere's rotation depends on the contact normal. There is no
+    # disk-style half-turn fallback for a missing orientation or spin.
+    if s.shape == "sphere" and (rot is None or spin is None):
+        return False
     if not _apply(park, s.ship, s.geometry, side, end, speed, rot, spin, target):
         return False
     s.sequence, s.stamp = sequence, park.currentTime
     s.completed = (park.time - park.tickInterval*10000, park.time, side, fraction)
-    diagnostic("crossing", ship=ship_id, revision=revision, sequence=sequence,
+    diagnostic("crossing", ship=ship_id, revision=revision, shape=s.shape, sequence=sequence,
                stamp=s.stamp, side=side, fraction=fraction, position=_position(s.ship),
                velocity=_velocity(s.ship), bound=_sync(park))
     return True
 
 
-def get_pair(park):
+def get_pair(park, shape="disk"):
     state = _active(park)
-    return (state.ship.id, *state.geometry) if state else None
+    if state and (shape is None or shape == state.shape):
+        return (state.ship.id, *state.geometry)
+    return None
 
 
-def get_traversal(park, ship_id, sample_time):
+def get_traversal(park, ship_id, sample_time, shape="disk"):
     state = _active(park)
-    if not state or ship_id != state.ship.id or not state.completed or sample_time < 0:
+    if (not state or shape != state.shape or ship_id != state.ship.id
+            or not state.completed or sample_time < 0):
         return None
     start, end, side, fraction = state.completed
     if not start <= sample_time <= end or end != park.time:
@@ -289,7 +312,9 @@ def _sync(park):
                         _render_settings.setdefault(key, (driver.antiAliasingQuality, driver.enableUpscaling))
                         driver.antiAliasingQuality = 0
                         driver.enableUpscaling = False
-                    if not driver.ConfigureFixedPortalPair(*a, *b, radius):
+                    configure_pair = (driver.ConfigureSphericalPortalPair if state.shape == "sphere"
+                                      else driver.ConfigureFixedPortalPair)
+                    if not configure_pair(*a, *b, radius):
                         driver.ClearFixedPortalPair()
                         _restore_driver(driver)
                         _log.warning("Trinity declined the active Destiny portal geometry")
@@ -358,8 +383,8 @@ def _obstacles(park, ball):
 
 
 def _apply(park, ball, geometry, side, position, velocity, rotation=None, omega=None, mapped_goal=_LOCAL_GOAL):
-    # The rotation quaternion is exposed as XYZW. Premultiply by the
-    # half turn (0,1,0,0) and turn the world angular velocity the same way.
+    # Sphere corrections always supply the transformed XYZW and spin.
+    # Only disks may fall back to a half turn (0,1,0,0) about world Y.
     x, y, z, w = ball.rx, ball.ry, ball.rz, ball.rw
     changes = [
         (park.SetBallPosition, _position(ball), position),
@@ -368,10 +393,11 @@ def _apply(park, ball, geometry, side, position, velocity, rotation=None, omega=
         (park.SetBallAngularVelocity, (ball.wx, ball.wy, ball.wz), omega or (-ball.wx, ball.wy, -ball.wz)),
     ]
     if ball.mode == 0 and mapped_goal is not None:
-        src, dst = geometry[side], geometry[1-side]
         goal = (ball.gotoX, ball.gotoY, ball.gotoZ)
-        mapped = (dst[0] - (goal[0]-src[0]), dst[1] + (goal[1]-src[1]), dst[2] - (goal[2]-src[2]))
-        changes.append((park.GotoPoint, goal, mapped if mapped_goal is _LOCAL_GOAL else mapped_goal))
+        if mapped_goal is _LOCAL_GOAL:
+            src, dst = geometry[side], geometry[1-side]
+            mapped_goal = (dst[0] - (goal[0]-src[0]), dst[1] + (goal[1]-src[1]), dst[2] - (goal[2]-src[2]))
+        changes.append((park.GotoPoint, goal, mapped_goal))
     if not all(math.isfinite(v) for _, old, new in changes for v in (*old, *new)):
         return False
     done = []

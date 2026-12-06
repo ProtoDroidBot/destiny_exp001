@@ -1,11 +1,11 @@
-"""Tick-aligned voxel cut in a single native Destiny master ballpark.
+"""Tick-aligned voxel cuts in a single native Destiny master ballpark.
 
 This game-host fixture owns the solid's unit-cell occupancy and optional rigid
 rotation. Destiny owns translation, mass, bounding spheres, spatial membership
 and the fixed pair. Solid rotation is independent of sphere steering attitude.
 The closing plane is perpendicular to world Z and its cross section must clear
-the circular opening. The solid can be aligned with the aperture or yawed
-45 degrees about Y. Only the latter needs non-rectangular cell geometry.
+the circular opening. A selectable spin tick clips each oriented cell in 3-D.
+The U fixture splits adjacent material into a base and two free exit arms.
 """
 
 import argparse
@@ -17,12 +17,14 @@ import struct
 import destiny
 from destiny._util.settings import is_dynamical_orientation_enabled
 from destiny._util.portal_rotation import FreeRotation, cross, prism_inertia
+from destiny._util.portal_polyhedra import cut_components, oblique_cut, polyhedron_inertia, prism_faces
 
 
 A, B = (0., 0., 0.), (50_000_000., 0., 0.)
 RADIUS = 4.
 CELL_MASS = 1_000_000.
 PARENT, SOURCE, EXIT = 100, 101, 102
+SECOND_ARM = 103
 TICK_MS = 40
 CLOSE, KICK, LAST = 40, 60, 100
 TOL = 1e-9
@@ -31,6 +33,12 @@ CONTROL_DELTA = (.55, -.35, .75)
 # Ordered by increasing source Z. The leading column has IDs 0..3.
 CELLS = tuple((4*z + 2*y + x, (x-.5, y-.5, z-1.5))
               for z in range(4) for y in range(2) for x in range(2))
+# The U occupies two Y layers. Center its original lattice on its material
+# centroid, not the center of its overall bounds. Its arms point toward -Z.
+U_GRID = tuple((x, y-.5, z) for z in range(6) for y in range(2)
+               for x in range(-3, 4) if abs(x) == 3 or z == 5)
+U_CENTER_Z = sum(p[2] for p in U_GRID)/len(U_GRID)
+U_CELLS = tuple((i, (x, y, z-U_CENTER_Z)) for i, (x, y, z) in enumerate(U_GRID))
 
 
 def add(a, b):
@@ -209,7 +217,23 @@ def read_body(ball, side, rotation=None):
 class BarTransfer:
     """Controller for a dedicated demo ballpark, stepped outside native Evolve."""
 
-    def __init__(self, park, kick=True, nose_depth=1., diagonal=False, spin=False, spin_control=False):
+    def __init__(self, park, kick=True, nose_depth=1., diagonal=False, spin=False, spin_control=False,
+                 close_tick=None, u_shape=False, control_id=None):
+        if control_id is not None and (not u_shape or control_id not in (SOURCE, EXIT, SECOND_ARM)):
+            raise ValueError('Choose one of the three U fragment IDs for a control')
+        if u_shape and (close_tick is not None or spin_control or diagonal or nose_depth != 1.):
+            raise ValueError('The U fixture has its own cut geometry and control selector')
+        self.u_shape = u_shape
+        self.control_id = control_id if u_shape else EXIT
+        self.cells = U_CELLS if u_shape else CELLS
+        self.radius = 6.5 if u_shape else RADIUS
+        spin = spin or u_shape
+        if close_tick is not None and (not spin or not isinstance(close_tick, int) or
+                                       not 1 <= close_tick < LAST):
+            raise ValueError('Select a spin closure tick inside the recorded interval')
+        self.oblique = close_tick is not None or u_shape
+        self.close_tick = close_tick if close_tick is not None else CLOSE
+        self.control_tick = max(KICK, self.close_tick+1)
         if spin_control and not spin:
             raise ValueError('The angular control requires spin')
         if spin and not is_dynamical_orientation_enabled():
@@ -231,21 +255,24 @@ class BarTransfer:
             self.park.friction = 2.**-20
         self.clock(park, TICK_MS * 10_000)  # Prime native dt before AddBall caches drag.
         self.tick, self.closed, self.kick = 0, False, kick and not spin
-        self.spin, self.spin_control = spin, spin_control
+        self.spin, self.spin_control = spin, spin_control or control_id is not None
         self.rotations = {}
         self.nose_depth = nose_depth
         self.diagonal = diagonal
+        self.event = None
+        self.mass = len(self.cells) * CELL_MASS
+        if u_shape:
+            self._start_u()
+            return
         self.shapes = {str(PARENT): [dict(id=i, offset=v) for i, v in CELLS]}
         if diagonal:
             self.shapes[str(PARENT)] = [_prism(i, y, _unit_square(x, z)) for i, (x, y, z) in CELLS]
         elif self.nose_depth != 1.:
             for cell in self.shapes[str(PARENT)]:
                 cell.update(size=(1., 1., 1.), volume=1., seam=False)
-        self.event = None
-        self.mass = len(CELLS) * CELL_MASS
         vz = -1.6
-        # Start one drag-integrated approach away from the desired intercept.
-        # No later placement correction is applied to the native parent.
+        # CLOSE always defines the original reference trajectory, even if a
+        # different close_tick samples it earlier or later. Never retarget it.
         rate = park.friction / self.mass
         displacement = vz * (-math.expm1(-rate * CLOSE*TICK_MS/1000.)) / rate
         target_z = .5*INV_SQRT2 if diagonal else 2. - nose_depth
@@ -258,10 +285,43 @@ class BarTransfer:
             parent = FreeRotation(prism_inertia(self.shapes[str(PARENT)], CELL_MASS), omega)
             parent.advance(-CLOSE*TICK_MS/1000.)
             self.rotations[PARENT] = parent
+            if self.oblique:
+                self.shapes[str(PARENT)] = [prism_faces(c) for c in self.shapes[str(PARENT)]]
         self.parent = add_body(park, PARENT, self.mass, math.sqrt(6.),
                                (0., 0., target_z - displacement), (0., 0., vz))
         if not park.ConfigureFixedPortalPair(PARENT, *A, *B, RADIUS):
             raise RuntimeError('Native Destiny rejected the fixed pair')
+
+    def _start_u(self):
+        shape = [prism_faces(dict(id=i, offset=(x, y, z), polygonXZ=_unit_square(x, z),
+                                  yMin=y-.5, yMax=y+.5, volume=1.))
+                 for i, (x, y, z) in self.cells]
+        self.shapes = {str(PARENT): shape}
+        bound = max(math.hypot(*p) for c in shape for f in c['faces'] for p in f['vertices'])
+        # Close with the arm ends at unequal depths. Compose pitch then yaw.
+        pitch, yaw = math.radians(9.)/2., math.radians(-16.)/2.
+        sx, cx, sy, cy = math.sin(pitch), math.cos(pitch), math.sin(yaw), math.cos(yaw)
+        attitude = (sx*cy, cx*sy, -sx*sy, cx*cy)
+        rotation = FreeRotation(polyhedron_inertia(shape, CELL_MASS), (.74, .37, -.48), attitude)
+        elapsed = self.close_tick*TICK_MS/1000.
+        rotation.advance(-elapsed)
+        self.rotations[PARENT] = rotation
+        vz = -2.65
+        rate = self.park.friction/self.mass
+        z = .66 + vz*math.expm1(-rate*elapsed)/rate
+        self.parent = add_body(self.park, PARENT, self.mass, bound, (0., 0., z), (0., 0., vz))
+        if not self.park.ConfigureFixedPortalPair(PARENT, *A, *B, self.radius):
+            raise RuntimeError('Native Destiny rejected the U aperture')
+
+    def parent_sample(self):
+        body = read_body(self.parent, 'A', self.rotations.get(PARENT))
+        # Later cuts can follow the native center handoff. Keep the uncut
+        # geometry and its angular state in one continuous entrance frame.
+        if self.oblique and math.dist(body['position'], B) < math.dist(body['position'], A):
+            body.update(nativeSide='B', nativePosition=body['position'], nativeVelocity=body['velocity'])
+            body['position'] = add(A, turn(sub(body['position'], B)))
+            body['velocity'] = turn(body['velocity'])
+        return body
 
     def close(self):
         if self.closed:
@@ -269,72 +329,103 @@ class BarTransfer:
         ident, a, b, radius = self.park.GetFixedPortalPair()
         if ident != PARENT:
             raise RuntimeError('Configured portal belongs to a different object')
-        parent = read_body(self.parent, 'A', self.rotations.get(PARENT))
-        if self.spin and math.dist(parent['rotation'], (0., 0., 0., 1.)) > TOL:
-            raise ValueError('The rotating bar is not at the planned diagonal attitude')
-        if self.diagonal:
+        parent = self.parent_sample()
+        plane = {}
+        if self.u_shape:
+            components, plane = cut_components(self.shapes[str(PARENT)], parent['position'],
+                                               parent['rotation'], a, b, radius, CELL_MASS)
+            if (len(components['A']), len(components['B'])) != (1, 2):
+                raise ValueError('The U cut must leave one base and two disconnected arms')
+            plan = {'A': components['A'][0], 'B': components['B'][0], 'B2': components['B'][1]}
+        elif self.oblique:
+            plan, plane = oblique_cut(self.shapes[str(PARENT)], parent['position'], parent['rotation'],
+                                      a, b, radius, CELL_MASS)
+        elif self.diagonal:
+            if self.spin and math.dist(parent['rotation'], (0., 0., 0., 1.)) > TOL:
+                raise ValueError('The rotating bar is not at the planned diagonal attitude')
             plan = diagonal_cut(parent['position'], a, b, radius)
         else:
             plan = axis_cut(parent['position'], a, b, radius, partial=self.nose_depth != 1.)
-        if set(plan) != {'A', 'B'}:
+        if not {'A', 'B'}.issubset(plan):
             raise ValueError('This close requires occupied volume on both sides')
-        # Allocate both while the unchanged parent is recoverable. No other
+        # Keep a distinct native identity for each island, including islands
+        # that share the same endpoint and spatial bubble.
+        pieces = [(SOURCE, 'A', plan['A']), (EXIT, 'B', plan['B'])]
+        if self.u_shape:
+            pieces.append((SECOND_ARM, 'B', plan['B2']))
+        # Allocate all fragments while the unchanged parent is recoverable. No other
         # simulation step or renderer runs during this synchronous operation.
         children = {}
         child_rotations = {}
+        previous_friction = self.park.friction
         try:
-            for side, child_id in (('A', SOURCE), ('B', EXIT)):
-                data = plan[side]
+            if self.oblique:
+                # The native small-drag Taylor branch depends on mass. Keep
+                # even a grazing sliver below its k < 1e-10*m*dt threshold,
+                # avoiding cancellation when evaluating 1 - exp(-k*dt/m).
+                lightest = min(p['mass'] for p in plan.values())
+                self.park.friction = min(previous_friction, 1e-11*lightest*TICK_MS/1000.)
+            for child_id, side, data in pieces:
                 vel = parent['velocity']
                 if self.spin:
                     # Preserve the velocity field at the cut. Both r and omega
                     # must be in the same entrance frame before mapping B.
                     omega = parent['angularVelocity']
                     vel = add(vel, cross(omega, data['sourceOffset']))
+                    inertia = polyhedron_inertia if self.oblique else prism_inertia
                     child_rotations[child_id] = FreeRotation(
-                        prism_inertia(data['shape'], CELL_MASS), turn(omega) if side == 'B' else omega)
+                        inertia(data['shape'], CELL_MASS), turn(omega) if side == 'B' else omega)
                 if side == 'B':
                     vel = turn(vel)
-                children[side] = add_body(self.park, child_id, data['mass'], data['radius'],
-                                          data['position'], vel)
+                children[child_id] = add_body(self.park, child_id, data['mass'], data['radius'],
+                                              data['position'], vel)
         except Exception:
+            self.park.friction = previous_friction
             for child in children.values():
                 self.park.RemoveBall(child.id)
             raise
         self.park.ClearFixedPortalPair()
         self.park.RemoveBall(PARENT)
         self.children = children
+        self.sides = {i: side for i, side, _ in pieces}
         self.rotations.update(child_rotations)
-        self.shapes.update({str(child.id): plan[side]['shape'] for side, child in children.items()})
-        self.event = dict(tick=self.tick, parent=parent, sourceId=SOURCE, exitId=EXIT)
+        self.shapes.update({str(i): part['shape'] for i, _, part in pieces})
+        self.event = dict(tick=self.tick, parent=parent, sourceId=SOURCE, exitId=EXIT, **plane)
         if self.diagonal or self.nose_depth != 1.:
-            side_ids = [{c['id'] for c in plan[s]['shape']} for s in ('A', 'B')]
-            self.event.update(volumeBySide={s: plan[s]['volume'] for s in ('A', 'B')},
+            side_ids = [{c['id'] for _, side, part in pieces if side == s for c in part['shape']}
+                        for s in ('A', 'B')]
+            self.event.update(volumeBySide={s: sum(p['volume'] for _, side, p in pieces if side == s)
+                                            for s in ('A', 'B')},
                               cutCellIds=sorted(side_ids[0] & side_ids[1]))
+        if self.u_shape:
+            self.event.update(exitIds=[EXIT, SECOND_ARM],
+                              volumeById={str(i): p['volume'] for i, _, p in pieces})
         self.closed = True
 
     def advance(self):
         self.tick += 1
         self.clock(self.park, (1 + self.tick) * TICK_MS * 10_000)
         if self.spin:
-            for ident in ((SOURCE, EXIT) if self.closed else (PARENT,)):
+            for ident in (self.children if self.closed else (PARENT,)):
                 self.rotations[ident].advance(TICK_MS/1000.)
-        if self.tick == CLOSE:
+        if self.tick == self.close_tick:
             self.close()
-        if self.spin_control and self.tick == KICK:
-            self.rotations[EXIT].change_omega(CONTROL_DELTA)
+        if self.spin_control and self.tick == self.control_tick:
+            self.rotations[self.control_id].change_omega(CONTROL_DELTA)
         if self.kick and self.tick == KICK:
-            child = self.children['B']
+            child = self.children[EXIT]
             self.park.SetBallVelocity(child.id, child.vx + 2., child.vy, child.vz)
 
     def sample(self):
-        active = self.children.items() if self.closed else [('A', self.parent)]
-        balls = [read_body(ball, side, self.rotations.get(ball.id)) for side, ball in active]
+        balls = ([read_body(ball, self.sides[i], self.rotations.get(i))
+                  for i, ball in self.children.items()] if self.closed else [self.parent_sample()])
         return dict(tick=self.tick, t=self.tick*TICK_MS/1000., closed=self.closed, balls=balls)
 
 
-def simulate(kick=True, nose_depth=1., diagonal=False, spin=False, spin_control=False):
+def simulate(kick=True, nose_depth=1., diagonal=False, spin=False, spin_control=False, close_tick=None,
+             u_shape=False, control_id=None):
     park = destiny.Ballpark()
+    spin = spin or u_shape
     previous_settings = None
     try:
         if spin and not is_dynamical_orientation_enabled():
@@ -345,21 +436,25 @@ def simulate(kick=True, nose_depth=1., diagonal=False, spin=False, spin_control=
             config.useDynamicalOrientation = True
             destiny.settings.Apply(config)
         run = BarTransfer(park, kick=kick, nose_depth=nose_depth, diagonal=diagonal,
-                          spin=spin, spin_control=spin_control)
+                          spin=spin, spin_control=spin_control, close_tick=close_tick,
+                          u_shape=u_shape, control_id=control_id)
         frames = [run.sample()]
         for _ in range(LAST):
             run.advance()
             frames.append(run.sample())
-        result = dict(schema='destiny.portal-voxel-bar.v1', A=A, B=B, radius=RADIUS,
-                      cellSize=1., cellMass=CELL_MASS, fps=1000//TICK_MS, closeTick=CLOSE,
+        result = dict(schema='destiny.portal-voxel-bar.v1', A=A, B=B, radius=run.radius,
+                      cellSize=1., cellMass=CELL_MASS, fps=1000//TICK_MS, closeTick=run.close_tick,
                       kickTick=KICK, kickEnabled=run.kick, parentId=PARENT, sourceId=SOURCE,
-                      exitId=EXIT, cells=[dict(id=i, center=v) for i, v in CELLS],
+                      exitId=EXIT, cells=[dict(id=i, center=v) for i, v in run.cells],
                       shapes=run.shapes, closeEvent=run.event, frames=frames)
         if spin:
-            result.update(schema='destiny.portal-voxel-bar.v4', yawDegrees=45.,
-                          spinControl=spin_control, controlTick=KICK, friction=park.friction,
-                          controlDeltaOmega=CONTROL_DELTA if spin_control else (0., 0., 0.),
+            result.update(schema='destiny.portal-voxel-bar.v5' if run.oblique else 'destiny.portal-voxel-bar.v4',
+                          yawDegrees=45., spinControl=run.spin_control, controlTick=run.control_tick, friction=park.friction,
+                          controlDeltaOmega=CONTROL_DELTA if run.spin_control else (0., 0., 0.),
                           inertiaById={str(i): r.inertia for i, r in run.rotations.items()})
+            if u_shape:
+                result.update(schema='destiny.portal-voxel-bar.v6', yawDegrees=0.,
+                              exitIds=[EXIT, SECOND_ARM], controlId=control_id)
         elif diagonal:
             result.update(schema='destiny.portal-voxel-bar.v3', yawDegrees=45.)
         elif nose_depth != 1.:
@@ -382,13 +477,21 @@ def main():
                           help='distance from the nose to the closing plane, in cells (default 1)')
     geometry.add_argument('--diagonal', action='store_true', help='yaw 45 degrees around the Y axis')
     geometry.add_argument('--spin', action='store_true', help='tumble freely through the diagonal cut')
+    geometry.add_argument('--u-shape', action='store_true', help='separate the arms of a tumbling U')
+    parser.add_argument('--control-id', type=int, choices=(SOURCE, EXIT, SECOND_ARM),
+                        help='change only this U fragment’s angular velocity at tick 60')
+    parser.add_argument('--close-tick', type=int,
+                        help='clip the existing spin at any 40 ms tick with material on both sides')
     parser.add_argument('--spin-control', action='store_true',
-                        help='change only the exit angular velocity at 2.4 s in the diagnostic run')
+                        help='change only the exit angular velocity at tick 60 or the first tick after a later cut')
     args = parser.parse_args()
-    if args.spin_control and not args.spin:
-        parser.error('--spin-control requires --spin')
+    if (args.spin_control or args.close_tick is not None) and not args.spin:
+        parser.error('--spin-control and --close-tick require --spin')
+    if args.control_id is not None and not args.u_shape:
+        parser.error('--control-id requires --u-shape')
     data = simulate(kick=not args.no_kick, nose_depth=args.nose_depth, diagonal=args.diagonal,
-                    spin=args.spin, spin_control=args.spin_control)
+                    spin=args.spin, spin_control=args.spin_control, close_tick=args.close_tick,
+                    u_shape=args.u_shape, control_id=args.control_id)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(data, allow_nan=False, separators=(',', ':')) + '\n',
                            encoding='utf-8')

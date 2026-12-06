@@ -16,9 +16,12 @@ Push-Location $out
 try {
     & cl.exe /nologo /std:c++17 /O2 /MD /DNDEBUG /DNOMINMAX /EHsc /W4 /LD "/I$inc" "$root/src/frontier3767371/PortalModule.cpp" /link "/LIBPATH:$libs" /OUT:_frontier_portal.pyd /MACHINE:X64 /INCREMENTAL:NO
     if ($LASTEXITCODE) { throw 'Portal build failed' }
-    Copy-Item -LiteralPath "$root/python/frontier_portal.py" -Destination $out -Force
+    $scripts = @('frontier_portal.py','frontier_system_portal.py','frontier_portal_input.py')
+    foreach ($script in $scripts) {
+        Copy-Item -LiteralPath "$root/python/$script" -Destination $out -Force
+    }
     $hashes = [ordered]@{}
-    foreach ($name in @('_frontier_portal.pyd','frontier_portal.py')) {
+    foreach ($name in (@('_frontier_portal.pyd') + $scripts)) {
         $hashes[$name] = (Get-FileHash -LiteralPath $name).Hash.ToLowerInvariant()
     }
     $hashes | ConvertTo-Json | Set-Content -Encoding utf8NoBOM sha256.json
