@@ -1,5 +1,7 @@
 # Destiny
 > Core game world simulation engine for popular spaceship based MMO Eve Online.
+
+For the staged Frontier 3767371 client, use the [x64 Release portal companion](tools/frontier3767371/README.md). It preserves the shipped Frontier movement and packet reader. The CMake build below targets the separate public engine.
  
 # How to build
 The project is build using CMake.

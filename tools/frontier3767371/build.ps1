@@ -1,0 +1,26 @@
+param([string]$Baseline = "$PSScriptRoot/../../../build/frontier-3767371")
+$ErrorActionPreference = 'Stop'
+$root = (Resolve-Path "$PSScriptRoot/../..").Path
+$out = "$root/build/frontier3767371/Release"
+$inc = (Resolve-Path "$Baseline/packages/x64-windows-145-release/include/python3.12").Path
+$libs = (Resolve-Path "$Baseline/stock-sdk/lib").Path
+$vs = 'C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools'
+$vars = & $env:ComSpec /d /s /c "call `"$vs\Common7\Tools\VsDevCmd.bat`" -no_logo -arch=x64 -host_arch=x64 -vcvars_ver=14.51 -winsdk=10.0.26100.0 >nul && set"
+if ($LASTEXITCODE) { throw 'Cannot initialize VS 2026' }
+foreach ($line in $vars) {
+    if ($line -match '^([^=]+)=(.*)$') { [Environment]::SetEnvironmentVariable($Matches[1],$Matches[2],'Process') }
+}
+if ($env:VCToolsVersion -notlike '14.51.*' -or $env:VSCMD_ARG_TGT_ARCH -ne 'x64') { throw 'Wrong compiler or architecture' }
+New-Item -ItemType Directory -Force $out | Out-Null
+Push-Location $out
+try {
+    & cl.exe /nologo /std:c++17 /O2 /MD /DNDEBUG /DNOMINMAX /EHsc /W4 /LD "/I$inc" "$root/src/frontier3767371/PortalModule.cpp" /link "/LIBPATH:$libs" /OUT:_frontier_portal.pyd /MACHINE:X64 /INCREMENTAL:NO
+    if ($LASTEXITCODE) { throw 'Portal build failed' }
+    Copy-Item -LiteralPath "$root/python/frontier_portal.py" -Destination $out -Force
+    $hashes = [ordered]@{}
+    foreach ($name in @('_frontier_portal.pyd','frontier_portal.py')) {
+        $hashes[$name] = (Get-FileHash -LiteralPath $name).Hash.ToLowerInvariant()
+    }
+    $hashes | ConvertTo-Json | Set-Content -Encoding utf8NoBOM sha256.json
+    Get-Content sha256.json
+} finally { Pop-Location }

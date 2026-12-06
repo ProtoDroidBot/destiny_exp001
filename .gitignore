@@ -36,3 +36,4 @@ cmake-build*
 ### Project ###
 # Ignore folder where we copy dependencies to run benchmarks
 /tools/benchmark/bin
+/build/frontier3767371/
