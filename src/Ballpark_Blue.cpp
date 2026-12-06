@@ -444,6 +444,13 @@ const Be::ClassInfo* Ballpark::ExposeToBlue()
 		)
 		MAP_METHOD_AS_METHOD
 		(
+			"GetFixedPortalPair",
+			PyGetFixedPortalPair,
+			"Return (ship ID, A center, B center, radius) for the configured pair, or None. "
+			"Centers are absolute world positions and each is a tuple of three doubles."
+		)
+		MAP_METHOD_AS_METHOD
+		(
 			"SetMaxAngularSpeed",
 			PySetMaxAngularSpeed,
 			"Set the maxAngularVelocity attribute of a ball"

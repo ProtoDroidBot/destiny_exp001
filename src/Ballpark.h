@@ -1196,6 +1196,7 @@ public:
 	PyObject* PySetBallVelocity ( PyObject* args );
 	PyObject* PyConfigureFixedPortalPair( PyObject* args );
 	PyObject* PyClearFixedPortalPair( PyObject* args );
+PyObject* PyGetFixedPortalPair( PyObject* args );
 	PyObject* PySetMaxAngularSpeed( PyObject* args );
 	PyObject* PySetBallAngularVelocity( PyObject* args );
 	PyObject* PySetBallRotation( PyObject* args );

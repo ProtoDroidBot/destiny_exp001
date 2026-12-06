@@ -817,6 +817,18 @@ PyObject* Ballpark::PyClearFixedPortalPair( PyObject* args )
 	Py_RETURN_NONE;
 }
 
+PyObject* Ballpark::PyGetFixedPortalPair( PyObject* args )
+{
+	if( !PyArg_ParseTuple( args, ":GetFixedPortalPair" ) )
+		return nullptr;
+	if( !mFixedPortalEnabled )
+		Py_RETURN_NONE;
+
+	const auto& pair = mFixedPortals;
+	return Py_BuildValue( "(L(ddd)(ddd)d)", static_cast<long long>( mFixedPortalShip ),
+		pair.a.x, pair.a.y, pair.a.z, pair.b.x, pair.b.y, pair.b.z, pair.radius );
+}
+
 PyObject* Ballpark::PySetMaxAngularSpeed( PyObject* args )
 {
 	ID srcId;

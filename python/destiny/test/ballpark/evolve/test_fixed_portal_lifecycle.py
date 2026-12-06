@@ -60,14 +60,37 @@ class _PortalLifecycleChecks(object):
         ball_id = ship.id
         self.park.RemoveBall(ball_id)
         self.assertTrue(ship.isMoribund)
+        self.assertIsNone(self.park.GetFixedPortalPair())
 
         replacement = self.ship(self.park, ball_id)
+        self.assertIsNone(self.park.GetFixedPortalPair())
         self.assertEqual(replacement.id, ball_id)
         self.assertFalse(replacement.isMoribund)
         self.park.Evolve()
         self.assertAlmostEqual(replacement.x, 0.)
         self.assertLess(replacement.z, 0.)
         self.assertLess(replacement.vz, 0.)
+
+    def test_read_only_geometry_follows_configuration(self):
+        self.assertIsNone(self.park.GetFixedPortalPair())
+        # Preserve a fractional absolute position and an ID larger than 32 bits.
+        ship = self.ship(self.park, 2**40 + 23)
+        a = (2.0**43 + 0.125, -3.75, 7.5)
+        b = (-2.0**43 - 0.0625, 12.5, -18.125)
+        self.assertTrue(self.park.ConfigureFixedPortalPair(ship.id, *(a + b + (5.5,))))
+        snapshot = self.park.GetFixedPortalPair()
+        self.assertEqual(snapshot, (ship.id, a, b, 5.5))
+        self.assertFalse(self.park.ConfigureFixedPortalPair(ship.id, *(a + b + (-1.,))))
+        self.assertEqual(self.park.GetFixedPortalPair(), snapshot)
+        self.link(ship)
+        self.assertEqual(self.park.GetFixedPortalPair(),
+                         (ship.id, self.entrance, self.exit, 10.))
+        self.park.ClearFixedPortalPair()
+        self.assertIsNone(self.park.GetFixedPortalPair())
+        self.assertEqual(snapshot, (ship.id, a, b, 5.5))
+        self.link(ship)
+        self.park.ClearAll()
+        self.assertIsNone(self.park.GetFixedPortalPair())
 
     def test_fixed_body_in_space_between_apertures_is_never_hit(self):
         ship = self.ship(self.park)
