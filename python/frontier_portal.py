@@ -1,4 +1,4 @@
-"""Fixed portals alongside 3767371's stock Destiny.
+"""Fixed portals alongside stock Destiny on 3767371 and 3876833.
 
 Michelle dispatches server-owned transforms at the synchronized event stamp.
 The offline, explicitly configured pair retains the original one-ship solver.
@@ -54,6 +54,21 @@ def diagnostic(event, **fields):
         _log.exception("Portal diagnostics unavailable")
 
 
+def _capability(park):
+    if getattr(park, "_evejs_portal_build", None) != 3876833:
+        return 2
+    # The overlay is lazy. A registered marker alone does not guarantee the
+    # spatial-rift template resolved and the Fracture is available.
+    try:
+        import evetypes
+        ident = evetypes._evejs_stillness_fracture_type_id
+        if ident == 190000007 and evetypes.GetTypes()[ident].typeID == ident:
+            return 3
+    except Exception:
+        _log.exception("Could not resolve the Stillness Fracture type")
+    return 2
+
+
 def announce(park):
     """Request only the current pilot's server-owned state outside the tick."""
     remote = getattr(park, "remoteBallpark", None)
@@ -72,13 +87,13 @@ def announce(park):
         try:
             if not current():
                 return
-            # Older servers decline v2 without creating a binding. Retry only
-            # on a definite refusal, while still attached to this ballpark.
-            version = 2
-            accepted = bool(remote.CmdEnableFixedPortals(version))
-            if not accepted and current():
-                version = 1
+            # Downgrade only on a definite refusal from the same ballpark.
+            for version in range(_capability(park), 0, -1):
+                if not current():
+                    return
                 accepted = bool(remote.CmdEnableFixedPortals(version))
+                if accepted:
+                    break
             diagnostic("ready", accepted=accepted, version=version, ship=ship_id, system=system)
             if not accepted or not current():
                 return

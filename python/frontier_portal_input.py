@@ -107,7 +107,20 @@ def _capture(state, command, owner, args, kwargs, keyword):
     if command == "SetMaxSpeed":
         state.put("CmdSetSpeedFraction", 1.0, hud=True)
         return
+    if command == "CmdSetStrafeLimit":
+        ball = args[0] if args else kwargs["ball_id"]
+        limit = args[1] if len(args) > 1 else kwargs["limit"]
+        if ball != state.ship or not math.isfinite(limit):
+            raise ValueError("Invalid strafe limit")
+        state.put(command, limit)
+        return
     value = args[0] if args else kwargs[keyword]
+    if command == "CmdSetAxisRate":
+        axis, rate, pivot = value
+        if not math.isfinite(rate):
+            raise ValueError("Invalid axis rate")
+        state.put(command, _vector(axis), rate, None if pivot is None else _vector(pivot))
+        return
     if command == "SetSpeed":
         if (args[1] if len(args) > 1 else kwargs.get("initing", False)):
             # Discard the HUD's initialization echo. It is not pilot intent.
@@ -120,6 +133,10 @@ def _capture(state, command, owner, args, kwargs, keyword):
         # The zero vector releases heading control and has no orientation.
         state.put(command, direction if state.in_destination or not any(direction)
                   else _vector(state.vector(direction)))
+    elif command == "CmdSetStrafingThrust" and keyword == "thrust":
+        # E6C8 supplies a physical XYZ vector already in the hull frame. It
+        # replaces the older two-axis demand without another conversion.
+        state.put(command, _vector(value))
     elif command == "CmdSetStrafingThrust":
         # Strafe is body-relative. Acceleration comes from the receiving ball.
         state.put(command, _vector(value, 2), strafe=owner._strafe_to_native_thrust)
@@ -156,6 +173,12 @@ def _install(cls, name, command, keyword=None):
 def install_navigation(cls):
     for name, (command, keyword) in _NAV.items():
         _install(cls, name, command, keyword)
+    if hasattr(cls, "request_ship_frame_thrust"):
+        _install(cls, "request_ship_frame_thrust", "CmdSetStrafingThrust", "thrust")
+    if hasattr(cls, "request_axis_rate"):
+        _install(cls, "request_axis_rate", "CmdSetAxisRate", "axis_rate")
+    if hasattr(cls, "_handle_strafe_limit_request"):
+        _install(cls, "_handle_strafe_limit_request", "CmdSetStrafeLimit")
 
 
 def install_commands(cls):

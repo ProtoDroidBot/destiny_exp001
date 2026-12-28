@@ -13,7 +13,13 @@ from unittest import mock
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
-STOCK_ARCHIVE = ROOT.parents[1] / "clientbuilds/3767371/EVE Frontier/stillness/code.ccp"
+WORKSPACE = ROOT.parents[1]
+ADAPTER = WORKSPACE / "tools/frontier-client/portal_3767371_adapter.py"
+if not ADAPTER.is_file():
+    ADAPTER = ROOT.parent / "3767371custom3_portals/tools/frontier-client/portal_3767371_adapter.py"
+STOCK_ARCHIVE = WORKSPACE / "clientbuilds/EF-3767371_e6c7_final1/EVE Frontier/stillness/code.ccp"
+if not STOCK_ARCHIVE.is_file():
+    STOCK_ARCHIVE = WORKSPACE / "clientbuilds/3767371/EVE Frontier/stillness/code.ccp"
 PAIR = (23, 4, 0., 0., 0., 100., 0., 60., 10.)
 HIT = (23, 4, 1, 0, .3, (99., .5, 65.), (0., 0., 15.), (0., 1., 0., 0.), (1., 2., 3.), None)
 
@@ -74,7 +80,7 @@ class Authority(unittest.TestCase):
                                           uthread2=self.threads))
         self.portal = load("frontier_portal", ROOT / "python/frontier_portal.py")
         sys.modules["frontier_portal"] = self.portal
-        adapter = load("adapter", ROOT.parent / "3767371custom3_portals/tools/frontier-client/portal_3767371_adapter.py")
+        adapter = load("adapter", ADAPTER)
 
         class Park(FakePark): pass
 
@@ -297,6 +303,31 @@ class Authority(unittest.TestCase):
         remote.CmdEnableFixedPortals.reset_mock()
         remote.CmdEnableFixedPortals.side_effect = disconnect
         p.SetState(None)
+        remote.CmdEnableFixedPortals.assert_called_once_with(2)
+
+    def test_cycle8_requires_a_resolved_fracture_and_only_retries_refusals(self):
+        p = self.park
+        p._evejs_portal_build = 3876833
+        remote = p.remoteBallpark = mock.Mock()
+        types = {190000007: SimpleNamespace(typeID=190000007)}
+        catalog = SimpleNamespace(_evejs_stillness_fracture_type_id=190000007, GetTypes=lambda: types)
+        self.enterContext(mock.patch.dict(sys.modules, evetypes=catalog))
+        remote.CmdEnableFixedPortals.side_effect = [False, False, True]
+        p.SetState(None)
+        self.assertEqual(remote.CmdEnableFixedPortals.call_args_list, [mock.call(3), mock.call(2), mock.call(1)])
+
+        remote.reset_mock()
+        remote.CmdEnableFixedPortals.side_effect = TimeoutError("reply lost")
+        with self.assertLogs("evejs.portals", level="ERROR"):
+            p.SetState(None)
+        remote.CmdEnableFixedPortals.assert_called_once_with(3)
+
+        remote.reset_mock()
+        types.clear()
+        remote.CmdEnableFixedPortals.side_effect = None
+        remote.CmdEnableFixedPortals.return_value = True
+        with self.assertLogs("evejs.portals", level="ERROR"):
+            p.SetState(None)
         remote.CmdEnableFixedPortals.assert_called_once_with(2)
 
     def test_no_test_flight_without_explicit_opt_in_or_after_release(self):

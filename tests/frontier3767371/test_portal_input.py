@@ -1,4 +1,5 @@
 """Exercise client steering through a simulated Michelle release and rebind."""
+import hashlib
 import importlib.util
 import marshal
 from pathlib import Path
@@ -10,7 +11,11 @@ import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[2]
-ARCHIVE = ROOT.parents[1] / "clientbuilds/3767371/EVE Frontier/stillness/code.ccp"
+CLIENTS = ROOT.parents[1] / "clientbuilds"
+ARCHIVE = CLIENTS / "EF-3767371_e6c7_final1/EVE Frontier/stillness/code.ccp"
+if not ARCHIVE.is_file():
+    ARCHIVE = CLIENTS / "3767371/EVE Frontier/stillness/code.ccp"
+E6C8_ARCHIVE = CLIENTS / "EF-3876833-e6c8/EVE Frontier/stillness/code.ccp"
 MODULE = ROOT / "python/frontier_portal_input.py"
 
 
@@ -196,6 +201,36 @@ class TestPortalInput(unittest.TestCase):
         self.tasks.pop()()
         self.assertEqual(self.remote.method_calls, [mock.call.CmdSetPitch(.2)])
         self.assertEqual(rebound.method_calls, [mock.call.CmdSetYawRate(.4)])
+
+    @unittest.skipUnless(E6C8_ARCHIVE.is_file() and sys.version_info[:2] == (3, 12), "stock 3876833 archive")
+    def test_real_cycle8_controls_keep_ship_coordinates_across_rebind(self):
+        with zipfile.ZipFile(E6C8_ARCHIVE) as archive:
+            data = archive.read("frontier/navigation/client/integration.pyc")
+        self.assertEqual(hashlib.sha256(data).hexdigest(),
+                         "50ca7e5f979a172ae5fa42e88942a9c96cad3c1624a7055ec3597af134dd6177")
+        module = marshal.loads(data[16:])
+        cls = next(c for c in module.co_consts if isinstance(c, CodeType) and c.co_name == "ShipNavigationIntegration")
+        names = set(self.api._NAV) | {"request_axis_rate", "request_ship_frame_thrust",
+                                      "_handle_strafe_limit_request", "_strafe_to_native_thrust"}
+        methods = {c.co_name: FunctionType(c, {}) for c in cls.co_consts
+                   if isinstance(c, CodeType) and c.co_name in names}
+        self.assertEqual(methods.keys(), names)
+        nav = type(cls.co_name, (), methods)
+        self.api.install_navigation(nav)
+        pilot = nav()
+        self.begin()
+        pilot._handle_strafe_request((.2, .3))
+        pilot.request_ship_frame_thrust(thrust=(1., 2., -4.))
+        pilot.request_axis_rate(((1., 0., 0.), .2, None))
+        pilot.request_axis_rate(axis_rate=((0., 1., 0.), -.2, (2., 0., 1.)))
+        pilot._handle_strafe_limit_request(ball_id=23, limit=.4)
+        self.replay()
+        self.assertEqual(self.remote.method_calls, [
+            mock.call.CmdSetStrafingThrust((1., 2., -4.)),
+            mock.call.CmdSetAxisRate((0., 1., 0.), -.2, (2., 0., 1.)),
+            mock.call.CmdSetStrafeLimit(.4),
+        ])
+        self.assertFalse(self.api.ready("ab", self.park))
 
     @unittest.skipUnless(ARCHIVE.exists() and sys.version_info[:2] == (3, 12), "stock 3767371 archive")
     def test_real_3767371_handlers_capture_before_any_service_or_remote_access(self):

@@ -1,6 +1,29 @@
 # Destiny
 > Core game world simulation engine for popular spaceship based MMO Eve Online.
 
+## Stillness E6C8 portal companion
+
+Build 3876833 identifies Destiny as `ccpgames/frontier-destiny/flight-iteration`.
+The public Destiny repository does not contain that branch. Use the game's
+original `_destiny.pyd` for flight and packet decoding. This branch keeps the
+existing portal simulation and adds E6C8 support in the companion scripts.
+The companion negotiates v3 only when the Stillness Fracture type resolves.
+During a system handoff it buffers ship-frame thrust, axis turns and the
+pilot's strafe limit until the destination park binds.
+
+In the EveJS checkout with this branch at `core_engine/destiny_exp002`, use
+the following commands from the **EveJS root** with x64 CPython 3.12 and
+PowerShell 7. The native check uses the local Stillness installation.
+
+```powershell
+python -I -B -m unittest discover -s core_engine/destiny_exp002/tests/frontier3767371
+.\tools\frontier-client\Build-3876833PortalCompanion.ps1
+python -I -B tools/frontier-client/verify_3876833_portals.py
+```
+
+The older directory names identify the original shared portal implementation.
+The offline checks do not install an overlay or test Trinity rendering.
+
 For the staged Frontier 3767371 client, use the [x64 Release portal companion](tools/frontier3767371/README.md). It preserves the shipped Frontier movement and packet reader. The CMake build below targets the separate public engine.
  
 # How to build

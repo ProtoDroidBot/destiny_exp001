@@ -9,7 +9,9 @@ import unittest
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
-WIRE = ROOT.parent / "3767371custom3_portals/server/tests/fixtures/systemPortalWire.json"
+WIRE = ROOT.parents[1] / "server/tests/fixtures/systemPortalWire.json"
+if not WIRE.is_file():
+    WIRE = ROOT.parent / "3767371custom3_portals/server/tests/fixtures/systemPortalWire.json"
 
 
 def load(name):
