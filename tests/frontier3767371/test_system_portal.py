@@ -1,8 +1,10 @@
 """Server notification fixture -> detached views -> real input queue -> live B."""
+import base64
 import builtins
 import importlib.util
 import json
 from pathlib import Path
+import struct
 import sys
 from types import SimpleNamespace as Obj
 import unittest
@@ -231,6 +233,69 @@ class Transition(unittest.TestCase):
         self.a.remoteBallpark.CmdSystemPortalReady.assert_called_with(self.c["token"], True)
         self.assertTrue(self.event("cancel"))
         self.assertTrue(self.d.enableUpscaling)
+
+    def split_payload(self):
+        triangle = base64.b64encode(struct.pack("<9f", 0, 0, 0, 0, 0, 1, 0, 1, 0)).decode()
+        fragment = {"position": [2, 3, 4], "origin": [1, 2, 3], "rotation": [0, 0, 0, 1],
+                    "volume": 27, "triangles": triangle, "capTriangles": triangle}
+        return {"v": 1, "id": "portal-cut", "systemID": self.a.solarsystemID, "shipID": self.a.ego,
+                "typeID": 5, "fragments": [fragment]}
+
+    def test_split_dispatch_accepts_each_local_fragment_once_and_keeps_other_pilot_view(self):
+        self.arm()
+        self.source.objects = []
+        payload = self.split_payload()
+        payload.update(shipID=7, fragments=payload["fragments"] * 2)
+        self.assertTrue(self.api.ship_split(self.a, json.dumps(payload)))
+        self.assertFalse(self.api.ship_split(self.a, json.dumps(payload)))
+        self.assertFalse(self.api.ship_split(self.b, json.dumps(payload)))
+        self.assertIsNotNone(self.api._active)
+        self.assertEqual(len(self.tasks), 2)
+
+    def test_split_victim_drops_buffer_without_replay(self):
+        self.arm()
+        self.assertTrue(self.event("commit"))
+        self.assertTrue(self.input.buffer_goto(*self.c["end"], point=True))
+        self.assertTrue(self.api.ship_split(self.a, json.dumps(self.split_payload())))
+        self.assertIsNone(self.api._active)
+        self.assertIsNone(self.input._current)
+        self.a.remoteBallpark.CmdGotoPoint.assert_not_called()
+
+    def test_split_in_destination_cancels_handoff_before_michelle_attaches(self):
+        self.commit()
+        self.assertTrue(self.input.buffer_goto(*self.c["end"], point=True))
+        payload = dict(self.split_payload(), systemID=self.b.solarsystemID)
+        self.assertTrue(self.api.ship_split(None, json.dumps(payload)))
+        self.assertIsNone(self.api._active)
+        self.assertIsNone(self.input._current)
+        self.assertEqual(self.tasks, [])
+
+    def test_split_mesh_cleans_up_and_each_fragment_explodes_at_its_centroid(self):
+        self.source.objects = []
+        model, ball = Obj(), Obj(id=-40)
+        self.a.AddClientSideBall = mock.Mock(return_value=ball)
+        self.a.RemoveBall = mock.Mock()
+        fragment, = self.split_payload()["fragments"]
+        sleeper = mock.Mock(side_effect=lambda *_: self.assertEqual(self.source.objects, [model]))
+        with (mock.patch.dict(sys.modules, blue=Obj(synchro=Obj(SleepWallclock=sleeper))),
+              mock.patch.object(self.api, "split_mesh", return_value=model) as mesh,
+              mock.patch.object(self.api, "explode_fragment") as boom):
+            self.api.render_ship_fragment(self.a, self.source, fragment)
+        self.assertEqual(mesh.call_args.args[1], [((0, 0, 0, 0), (0, 0, 1), (0, 1, 0)),
+                                                 ((0, 0, 0, 1), (0, 0, 1), (0, 1, 0))])
+        self.a.AddClientSideBall.assert_called_once_with((1, 2, 3))
+        self.a.RemoveBall.assert_called_once_with(-40)
+        boom.assert_called_once_with(self.source, (2, 3, 4), 27)
+        self.assertEqual(self.source.objects, [])
+
+    def test_split_gpu_failure_still_plays_the_explosion(self):
+        fragment, = self.split_payload()["fragments"]
+        with (mock.patch.dict(sys.modules, blue=Obj()),
+              mock.patch.object(self.api, "split_mesh", side_effect=RuntimeError("device lost")),
+              mock.patch.object(self.api, "explode_fragment") as boom,
+              self.assertLogs("evejs.portals", "WARNING")):
+            self.api.render_ship_fragment(self.a, self.source, fragment)
+        boom.assert_called_once_with(self.source, (2, 3, 4), 27)
 
     def test_failure_and_untrusted_or_stale_messages(self):
         self.assertFalse(self.event("prepare", landmarks=[{"kind":"ship"}]))

@@ -4,6 +4,8 @@ $root = (Resolve-Path "$PSScriptRoot/../..").Path
 $out = "$root/build/frontier3767371/Release"
 $inc = (Resolve-Path "$Baseline/packages/x64-windows-145-release/include/python3.12").Path
 $libs = (Resolve-Path "$Baseline/stock-sdk/lib").Path
+$shaderCompiler = (Resolve-Path "$Baseline/vs/engine/shadercompiler/Release/ShaderCompiler.exe").Path
+$shaderIncludes = (Resolve-Path "$Baseline/portal/trinity/shaders/include").Path
 $vs = 'C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools'
 $vars = & $env:ComSpec /d /s /c "call `"$vs\Common7\Tools\VsDevCmd.bat`" -no_logo -arch=x64 -host_arch=x64 -vcvars_ver=14.51 -winsdk=10.0.26100.0 >nul && set"
 if ($LASTEXITCODE) { throw 'Cannot initialize VS 2026' }
@@ -23,6 +25,17 @@ try {
     $hashes = [ordered]@{}
     foreach ($name in (@('_frontier_portal.pyd') + $scripts)) {
         $hashes[$name] = (Get-FileHash -LiteralPath $name).Hash.ToLowerInvariant()
+    }
+    foreach ($api in 'dx11', 'dx12') {
+        $platform = if ($api -eq 'dx11') { 2 } else { 6 }
+        $folder = "res/graphics/effect.$api/managed/space/system"
+        New-Item -ItemType Directory -Force $folder | Out-Null
+        foreach ($tier in @(@('hi',4), @('lo',3), @('depth',5))) {
+            $name = "$folder/portalsplit.sm_$($tier[0])"
+            & $shaderCompiler /single /O3 /I $shaderIncludes /define SHADERMODEL $tier[1] /define PLATFORM $platform "$PSScriptRoot/PortalSplit.fx" $name
+            if ($LASTEXITCODE) { throw "Portal split shader build failed: $name" }
+            $hashes[$name] = (Get-FileHash -LiteralPath $name).Hash.ToLowerInvariant()
+        }
     }
     $hashes | ConvertTo-Json | Set-Content -Encoding utf8NoBOM sha256.json
     Get-Content sha256.json

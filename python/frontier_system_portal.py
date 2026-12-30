@@ -1,9 +1,11 @@
-"""3767371 pilot presentation. Detached scenes never own Destiny balls."""
+"""3767371 portal presentation. Detached scenes never own Destiny balls."""
+import base64
 import builtins
 from collections import deque
 import json
 import logging
 import math
+import struct
 import time
 
 import frontier_portal_input as controls
@@ -16,6 +18,11 @@ _active = None
 _deferred = None
 _settling = None
 _retired = deque(maxlen=32)
+_split_events = deque(maxlen=128)
+_SPLIT_MAX_PAYLOAD = 512 * 1024
+_SPLIT_MAX_FRAGMENTS = 128
+_SPLIT_CUBE = "res:/dx9/model/ui/creation/module_placeholder/unit_cube_1m.cmf"
+_SPLIT_EFFECT = "res:/Graphics/Effect/Managed/Space/System/PortalSplit.fx"
 
 
 def add(a, b):
@@ -439,6 +446,150 @@ def notify(event, park, payload):
     except (KeyError, ValueError, TypeError, OverflowError, ZeroDivisionError):
         _log.warning("Invalid system portal notification")
     return False
+
+
+def split_triangles(fragment):
+    records = []
+    for key, cap in (("triangles", 0.), ("capTriangles", 1.)):
+        data = base64.b64decode(fragment[key], validate=True)
+        for t in struct.iter_unpack("<9f", data):
+            if not all(math.isfinite(p) for p in t):
+                raise ValueError("Invalid portal fragment triangle")
+            records.append(((*t[:3], cap), t[3:6], t[6:]))
+    return records
+
+
+def split_mesh(trinity, records, rotation):
+    instance_data = trinity.Tr2RuntimeInstanceData()
+    custom = trinity.PARTICLE_ELEMENT_TYPE.CUSTOM
+    instance_data.SetElementLayout([(custom, 0, 4), (custom, 1, 3), (custom, 2, 3)])
+    instance_data.SetData(records)
+    instance_data.UpdateData()
+    mesh = trinity.Tr2InstancedMesh()
+    mesh.geometryResPath = _SPLIT_CUBE
+    mesh.instanceGeometryResource = instance_data
+    mesh.boundsMethod = trinity.Tr2InstanceMeshBoundsMethod.STATIC
+    points = [p[:3] for triangle in records for p in triangle]
+    axes = tuple(zip(*points))
+    mesh.minBounds = tuple(min(axis) for axis in axes)
+    mesh.maxBounds = tuple(max(axis) for axis in axes)
+    area = trinity.Tr2MeshArea()
+    area.effect = trinity.Tr2Effect()
+    area.effect.effectFilePath = _SPLIT_EFFECT
+    area.index, area.count = 0, 1
+    mesh.opaqueAreas.append(area)
+    model = trinity.EveRootTransform()
+    model.name = "PortalShipFragment"
+    model.mesh = mesh
+    model.rotation = rotation
+    model.boundingSphereRadius = max(.1, max(math.hypot(*p) for p in points))
+    return model
+
+
+def explode_fragment(scene, position, volume):
+    from evegraphics.explosions.spaceObjectExplosionManager import SpaceObjectExplosionManager
+    from fsdBuiltData.client.explosionBuckets import GetDefaultExplosionBucketIDForRadius
+
+    radius = (volume * (.75 / math.pi)) ** (1. / 3.)
+    bucket = GetDefaultExplosionBucketIDForRadius(radius)
+    SpaceObjectExplosionManager.PlayExplosionAtPosition(bucket, "default", position, scene)
+
+
+def render_ship_fragment(park, scene, fragment):
+    try:
+        position, origin, rotation, volume = (fragment[k] for k in ("position", "origin", "rotation", "volume"))
+        if (not vector(position) or not vector(origin) or not isinstance(rotation, list)
+                or len(rotation) != 4 or not all(number(x) for x in rotation)
+                or not math.isclose(math.hypot(*rotation), 1., abs_tol=1.e-4)
+                or not number(volume) or volume <= 0):
+            return
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return
+    if getattr(scene, "ballpark", None) is not park or park.released:
+        return
+    ball = model = None
+    try:
+        import blue
+        import trinity
+        records = split_triangles(fragment)
+        if records:
+            model = split_mesh(trinity, records, tuple(rotation))
+            # The stock client-side ball provides the live relative-origin
+            # translation curve even at astronomical system coordinates.
+            ball = park.AddClientSideBall(tuple(origin))
+            if ball is not None:
+                model.translationCurve = ball
+                scene.objects.append(model)
+                blue.synchro.SleepWallclock(225)
+    except Exception:
+        _log.warning("Could not draw portal ship fragment", exc_info=True)
+    finally:
+        if model is not None:
+            try:
+                scene.objects.remove(model)
+            except ValueError:
+                pass
+            except Exception:
+                _log.warning("Could not remove portal ship fragment", exc_info=True)
+        if ball is not None and not park.released:
+            try:
+                park.RemoveBall(ball.id)
+            except Exception:
+                _log.warning("Could not remove portal fragment curve", exc_info=True)
+    if getattr(scene, "ballpark", None) is park and not park.released:
+        try:
+            explode_fragment(scene, tuple(position), volume)
+        except Exception:
+            _log.warning("Could not play portal fragment explosion", exc_info=True)
+
+
+def ship_split(park, payload):
+    global _deferred
+    if not isinstance(payload, (str, bytes)) or len(payload) > _SPLIT_MAX_PAYLOAD:
+        return False
+    try:
+        p = json.loads(payload)
+        fragments = p["fragments"]
+        if (type(p["v"]) is not int or p["v"] != 1 or not isinstance(p["id"], str)
+                or not 0 < len(p["id"]) <= 200
+                or not all(type(p[k]) is int and p[k] > 0 for k in ("systemID", "shipID", "typeID"))
+                or not isinstance(fragments, list) or not 0 < len(fragments) <= _SPLIT_MAX_FRAGMENTS):
+            return False
+    except (KeyError, TypeError, ValueError):
+        return False
+    view = _active
+    victim = (view is not None and p["shipID"] == view.p["shipID"]
+              and p["systemID"] in (view.p["from"], view.p["to"])
+              and (park is None or park is view.source or park is view.target or park.ego == p["shipID"]))
+    local = park is not None and not park.released and park.validState and p["systemID"] == park.solarsystemID
+    if not local and not victim:
+        return False
+    key = (p["systemID"], p["id"])
+    if key in _split_events:
+        return False
+    _split_events.append(key)
+    if victim:
+        _deferred = None
+        try:
+            finish(view)
+        except Exception:
+            _log.warning("Could not release the split ship's portal camera", exc_info=True)
+
+    # The owner can be notified during handoff before Michelle attaches the
+    # destination scene. Drop the pilot's view immediately in that case.
+    if not local:
+        return victim
+
+    try:
+        scene = service("sceneManager").GetRegisteredScene("default", allowBlocking=False)
+    except Exception:
+        _log.warning("Could not resolve the scene for a portal split", exc_info=True)
+        return victim
+    if getattr(scene, "ballpark", None) is not park:
+        return victim
+    for fragment in fragments:
+        start(render_ship_fragment, park, scene, fragment)
+    return True
 
 
 def announce(park):

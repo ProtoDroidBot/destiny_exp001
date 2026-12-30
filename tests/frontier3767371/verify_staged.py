@@ -60,18 +60,18 @@ def main():
         r = json.loads(raw)
         probe.require(r["passed"] and r["hostExitCode"] == 0 and r["graphics"]["backend"] == api,
                       "Unexpected worker outcome")
-        probe.require(r["timerCrossing"]["crossings"] == 1 and r["linkedMarkerPixels"] == 132
+        probe.require(r["timerCrossing"]["crossings"] == 1 and r["linkedMarkerPixels"] == 132 and r["shipSplitRender"]
                       and set(r["sphereViews"]) == {"px", "nx", "py", "ny", "pz", "nz",
                                                     "seam", "corner", "near", "moved", "small", "large"},
                       "Incomplete staged coverage")
         (out / (api + ".json")).write_bytes(raw)
-        for name in ("off", "on", "cleared", "sphere-off", "sphere-cleared", "sphere-behind",
+        for name in ("off", "on", "cleared", "ship-split", "sphere-off", "sphere-cleared", "sphere-behind",
                      "sphere-front", "sphere-sky", "sphere-sky-off", *("sphere-" + face for face in r["sphereViews"])):
             shutil.copyfile(work / (name + ".png"), out / f"{api}-{name}.png")
         summary["backends"][api] = {k: r[k] for k in (
             "passed", "graphics", "sha256", "rendererSHA256", "portalSHA256", "set", "add",
             "replayedTicks", "identicalMovementTicks", "timerCrossing", "linkedMarkerPixels", "sphereViews", "sphereSky",
-            "hostExitCode")}
+            "shipSplitRender", "hostExitCode")}
         summary["backends"][api]["cases"] = list(r["crossings"])
         if not args.skip_server:
             summary["backends"][api]["sphereMotion"] = r["sphereMotion"]

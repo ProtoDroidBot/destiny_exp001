@@ -72,13 +72,22 @@ def announce(park):
         try:
             if not current():
                 return
-            # Older servers decline v2 without creating a binding. Retry only
-            # on a definite refusal, while still attached to this ballpark.
-            version = 2
-            accepted = bool(remote.CmdEnableFixedPortals(version))
-            if not accepted and current():
-                version = 1
+            versions = (2, 1)
+            try:
+                import evetypes
+                type_id = getattr(evetypes, "_evejs_stillness_fracture_type_id", None)
+                if type_id is not None and evetypes.Exists(type_id):
+                    versions = (4, 3, 2, 1)
+            except Exception:
+                pass
+            if not current():
+                return
+            # A refusal permits retrying with an older server while the same
+            # park is current. An interrupted request leaves the binding unknown.
+            for version in versions:
                 accepted = bool(remote.CmdEnableFixedPortals(version))
+                if accepted or not current():
+                    break
             diagnostic("ready", accepted=accepted, version=version, ship=ship_id, system=system)
             if not accepted or not current():
                 return

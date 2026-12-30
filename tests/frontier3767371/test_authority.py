@@ -299,6 +299,22 @@ class Authority(unittest.TestCase):
         p.SetState(None)
         remote.CmdEnableFixedPortals.assert_called_once_with(2)
 
+    def test_fracture_capability_requires_the_type_and_falls_back_on_refusal(self):
+        remote = self.park.remoteBallpark = mock.Mock()
+        types = SimpleNamespace(_evejs_stillness_fracture_type_id=190000007,
+                                Exists=mock.Mock(return_value=False))
+        self.enterContext(mock.patch.dict(sys.modules, evetypes=types))
+        remote.CmdEnableFixedPortals.return_value = True
+        self.park.SetState(None)
+        types.Exists.assert_called_once_with(types._evejs_stillness_fracture_type_id)
+        remote.CmdEnableFixedPortals.assert_called_once_with(2)
+
+        remote.CmdEnableFixedPortals.reset_mock()
+        types.Exists.return_value = True
+        remote.CmdEnableFixedPortals.side_effect = [False, False, False, True]
+        self.park.SetState(None)
+        self.assertEqual(remote.CmdEnableFixedPortals.call_args_list, [mock.call(4), mock.call(3), mock.call(2), mock.call(1)])
+
     def test_no_test_flight_without_explicit_opt_in_or_after_release(self):
         p = self.park
         remote = p.remoteBallpark = mock.Mock()

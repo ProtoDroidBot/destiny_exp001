@@ -10,9 +10,18 @@ const session = {compatibilityProfile:'frontier', socket:{}, _space:{systemID:1,
 const ship = {session, itemID:23, systemID:1, kind:'ship', mode:'STOP', radius:2, mass:50000,
               position:v(5,10,9), velocity:v(-4,-8,-6), direction:v(0,0,1), angularVelocity:v(.09,-.18,.27)};
 const actions = [];
+let nextEntityID = 24;
 const scene = {
   systemID:1, dynamicEntities:new Map([[23,ship]]), staticEntities:[],
   getMovementStamp:()=>1, getShipEntityForSession:()=>ship, broadcastMovementUpdates(){},
+  allocateRuntimeEntityID:()=>nextEntityID++,
+  spawnDynamicEntity(entity) {
+    this.dynamicEntities.set(entity.itemID,entity);
+    return {success:true};
+  },
+  removeDynamicEntity(itemID) {
+    return {success:this.dynamicEntities.delete(itemID)};
+  },
   sendDestinyUpdates(owner, updates) {
     for (const {payload} of updates) {
       const [action,args] = marshalDecode(marshalEncode(payload,session),session);

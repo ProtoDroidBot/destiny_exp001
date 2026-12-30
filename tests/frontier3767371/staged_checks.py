@@ -31,6 +31,9 @@ def run(blue, destiny, report, probe):
     render_ns = installed_hook(stage, "trinity/sceneRenderJobSpace.pyc", "install_scene")
 
     class Park(destiny.Ballpark):
+        released = False
+        validState = False
+
         def DoPreTick(self, stamp, *args): pass
         def DoPostTick(self, stamp): pass
         def Release(self): pass
@@ -173,6 +176,25 @@ def run(blue, destiny, report, probe):
         report["linkedMarkerPixels"] = bright
         require(bright == 132, f"Expected a 132-pixel marker, got {bright}")
         portal_checks.check_sphere_render(tri, driver, park, view, obj, read, report, require)
+        module = render_ns["_modules"]["frontier_system_portal"]
+        scene.backgroundRenderingEnabled = False
+        view.SetLookAtPosition((0., 0., 10.), (0., 0., 0.), (0., 1., 0.))
+        mesh = module.split_mesh(tri, [((-2., -1., 0., 1.), (0., -1., 0.), (-1., 1., 0.)),
+                                        ((0., -1., 0., 0.), (2., -1., 0.), (1., 1., 0.))], (0., 0., 0., 1.))
+        scene.objects.append(mesh)
+        try:
+            split = read("ship-split")
+            center = (128 * 384 + 169) * 4
+            blue_channel, green, red = split[center:center+3]
+            require(red > 120 and 1.6 * green < red and green > blue_channel,
+                    f"Expected orange capped geometry, got {(red, green, blue_channel)}")
+            center = (128 * 384 + 214) * 4
+            blue_channel, green, red = split[center:center+3]
+            require(blue_channel > 25 and blue_channel > green > red,
+                    f"Expected exterior geometry, got {(red, green, blue_channel)}")
+            report["shipSplitRender"] = True
+        finally:
+            scene.objects.remove(mesh)
         require(not render_ns["_reported"] and not park_ns["_reported"], "Adapter logged exceptions")
     finally:
         jobs.recurring.remove(render)

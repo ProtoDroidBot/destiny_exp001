@@ -67,6 +67,12 @@ Run `py -3.12 -I -B -m unittest discover -s tests/frontier3767371 -p 'test*.py'`
 
 The controller keeps temporary ship copies on detached curves when a copyable hull is available. Their rotations use the source and destination poses. Detailed hull clipping, animated fittings, the live camera under network jitter and input latency still need in-game evaluation. The stock client retains responsibility for the destination park and authoritative ship.
 
+## Ship splits on portal closure
+
+The companion build compiles [the fragment shader](PortalSplit.fx) for DX11 and DX12. The v3 Windows overlay installs the six shader tiers and negotiates fixed portal capability 4, with the previous versions available as fallbacks. The overlay can update a verified v2 stage using its existing backup.
+
+Each observer receives the authoritative capped pieces visible in their solar system. The client briefly draws each voxel surface with an orange cut face, then plays a stock explosion at that piece’s center of mass. A split ends the pilot’s portal camera transition and clears its buffered flight commands. The staged hardware probe checks both the cap and exterior colors without connecting to the game.
+
 ## Validation on December 6, 2026
 
 [Combined reports](../../build/frontier3767371/validation/summary.json) and per-backend evidence are generated locally by [verify_staged.py](../../tests/frontier3767371/verify_staged.py). Both [DX11](../../build/frontier3767371/validation/dx11.json) and [DX12](../../build/frontier3767371/validation/dx12.json) passed on the RTX 5090. Each isolated interpreter host verified the staged module paths, loaded the adapter bytecode from the installed archive and used a Blue Ballpark subclass with minimal Michelle and render-job lifecycle methods. The checks do not launch all game services.
